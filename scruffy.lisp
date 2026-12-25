@@ -364,6 +364,8 @@
           (when (zerop (mod gen (getf opts :benchmark-every)))
             (setf stats (append stats (list :benchmark (benchmark champ max-plies)))))
           (push stats history)
+          (when (> (length history) 256)
+            (setf history (subseq history 0 256)))
           (save-checkpoint path
                            (list :format 2 :generation gen :rng *rng* :node-history *node-history* :next-node-id *next-node-id* :population pop :champion champ
                                  :history history :max-plies max-plies :train train))

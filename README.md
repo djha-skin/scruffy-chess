@@ -126,3 +126,25 @@ could explore true recurrent state across branches, better search, topology
 speciation, and extracting a standalone small-model Lisp library. The rule
 adapter depends on the separately licensed GPL python-chess package; revisit
 the project licensing before public distribution.
+
+### Sequential overnight pair
+
+`overnight.sh` runs the two arms in separate directories, with identical
+seed, population 6, 200-ply cap, one CPU and low priority, each for the chosen
+wall time. The independently monitored status file is atomically updated,
+checkpoints are saved per generation, and complete metrics are in the two logs.
+The checkpoint's metric history retains the last 256 generations to avoid
+rewriting a growing history for hours. Nothing is launched on the Pi.
+
+From the project on a personal Linux computer with user systemd/cgroup support:
+```sh
+systemd-run --user --unit=scruffy-chess-overnight \
+  --property=MemoryHigh=256M --property=MemoryMax=384M \
+  --property=CPUQuota=100% --property=Nice=15 \
+  --working-directory="$PWD" \
+  "$PWD/overnight.sh" "$PWD/runs/overnight" 14400
+```
+The directory must not exist. Normal completion is at a generation boundary
+plus final benchmark, not a hard process kill. External interruptions preserve
+the last fully written generation, but are not equivalent to normal completion.
+Run both arms on the same laptop, sequentially; the run is near 8 hours total.
