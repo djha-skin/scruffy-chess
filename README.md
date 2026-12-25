@@ -148,3 +148,31 @@ The directory must not exist. Normal completion is at a generation boundary
 plus final benchmark, not a hard process kill. External interruptions preserve
 the last fully written generation, but are not equivalent to normal completion.
 Run both arms on the same laptop, sequentially; the run is near 8 hours total.
+
+### Three paired seeds on six logical CPUs
+
+For an available eight-logical-core personal laptop, the optional launcher
+starts **three matched seed pairs** concurrently, each on its own CPU (0–5).
+The two remaining logical CPUs stay free. Each arm has a 192 MiB memory-high
+threshold, 256 MiB hard cgroup RAM limit, no swap, one core's CPU quota and low
+priority. It refuses to start if less than 1.8 GiB memory is available. Each
+arm uses the expanded frozen 16-game color-paired benchmark, 200-ply cap,
+and its own model, checkpoint, metrics and status files. Seeds 77, 101, 203
+are shared across both conditions; the only treatment change is BPTT.
+Actual measured CPU time and peak process RSS are recorded on completion.
+```sh
+./start-paired.sh scruffy-night runs/paired-night 28800
+```
+A manually created empty `stop` file inside an arm directory requests normal
+stop at the next generation boundary, plus the final benchmark. It does not
+kill a process directly. Use that path only when intending to stop that arm.
+Check `status.tsv` and `train.log` inside each directory, and the top-level
+`units.tsv` for corresponding service names. All workers are bounded by
+individual elapsed wall time; the final benchmark/generation can exceed the
+limit briefly. All six are fully local, with no network calls once the pinned
+rules adapter is installed.
+
+The expanded benchmark is not the exact eight-game set used in the first
+pilot report. Use the same set and seed pairs across treatments; never compare
+raw expanded scores directly to the earlier pilot. A later untouched final
+test is still needed before any strength claim.

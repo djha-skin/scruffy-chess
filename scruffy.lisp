@@ -230,6 +230,11 @@
     "start e2e4 e7e6 d2d4 d7d5"
     "start g1f3 d7d5 g2g3"
     "fen 8/8/5K2/4Q3/6k1/8/8/8 b - - 0 1"))
+(defparameter *extra-holdouts*
+  '("start d2d4 g8f6 c2c4 e7e6"
+    "start b2b3 e7e5 c1b2"
+    "fen 8/8/8/4k3/8/4P3/4K3/8 w - - 0 1"
+    "fen 8/8/8/8/2k5/8/2K5/4R3 w - - 0 1"))
 (defun points (result sign)
   ;; Capped outcomes count as half a point for comparison, but no training.
   (if (null result) .5d0 (/ (+ 1d0 (* sign result)) 2d0)))
@@ -309,23 +314,27 @@
 (defun parse (args)
   (let ((opts (list :population 6 :generations 5 :max-plies 100 :seed 77
                     :checkpoint "runs/latest.sexp" :rate .015d0 :train t
-                    :benchmark-every 5 :seconds nil :resume nil :test nil)))
+                    :benchmark-every 5 :seconds nil :resume nil :test nil :expanded-benchmark nil :stop-file nil)))
     (loop while args for a = (pop args) do
       (cond ((equal a "--test") (setf (getf opts :test) t))
             ((equal a "--resume") (setf (getf opts :resume) t))
             ((equal a "--evolution-only") (setf (getf opts :train) nil))
+            ((equal a "--expanded-benchmark") (setf (getf opts :expanded-benchmark) t))
             (t (let* ((key (cdr (assoc a '(("--population" . :population) ("--generations" . :generations)
                                              ("--max-plies" . :max-plies) ("--seed" . :seed)
                                              ("--checkpoint" . :checkpoint) ("--benchmark-every" . :benchmark-every)
-                                             ("--seconds" . :seconds)) :test #'equal)))
+                                             ("--seconds" . :seconds) ("--stop-file" . :stop-file)) :test #'equal)))
                       (v (or (pop args) (error "Missing value for ~A" a))))
                  (unless key (error "Unknown option ~A" a))
-                 (setf (getf opts key) (if (eq key :checkpoint) v (parse-integer v)))))))
+                 (setf (getf opts key) (if (member key '(:checkpoint :stop-file)) v (parse-integer v)))))))
     (assert (<= 2 (getf opts :population) 32))
     (dolist (key '(:generations :max-plies :benchmark-every)) (assert (> (getf opts key) 0)))
     opts))
 (defun run-experiment (opts)
   (let* ((*rng* (getf opts :seed)) (*node-history* nil) (*next-node-id* 1)
+         (*print-pretty* nil)
+         (expanded (getf opts :expanded-benchmark))
+         (*holdouts* (if expanded (append *holdouts* *extra-holdouts*) *holdouts*))
          (path (getf opts :checkpoint))
          (resume (getf opts :resume))
          (saved (and resume (load-checkpoint path)))
@@ -339,11 +348,12 @@
          (max-plies (getf opts :max-plies))
          (train (getf opts :train))
          (start (time-seconds))
-         (seconds (getf opts :seconds)))
+         (seconds (getf opts :seconds)) (stop-file (getf opts :stop-file)))
     (when saved
       (assert (= 2 (getf saved :format)))
       (assert (and (= (length pop) (getf opts :population))
                    (eql train (getf saved :train))
+                   (eql expanded (getf saved :expanded-benchmark))
                    (= max-plies (getf saved :max-plies))))
       (setf *rng* (getf saved :rng) *node-history* (getf saved :node-history)
             *next-node-id* (getf saved :next-node-id)))
@@ -351,9 +361,17 @@
     (unless saved
       (let ((b (benchmark (first pop) max-plies)))
         (format t "~&Initial held-out: ~S~%" b)
-        (push (list :generation gen :benchmark b) history)))
+        (setf champ (clone-net (first pop)))
+        (push (list :generation gen :benchmark b) history)
+        (save-checkpoint path
+                         (list :format 2 :generation gen :rng *rng* :node-history *node-history*
+                               :next-node-id *next-node-id* :population pop :champion champ
+                               :history history :max-plies max-plies :train train
+                               :expanded-benchmark expanded))
+        (finish-output)))
     (loop repeat (getf opts :generations)
-          while (or (not seconds) (< (- (time-seconds) start) seconds)) do
+          while (and (or (not seconds) (< (- (time-seconds) start) seconds))
+                     (not (and stop-file (probe-file stop-file)))) do
       (let ((gstart (time-seconds)))
         (multiple-value-bind (new elite stats)
             (generation-step pop gen max-plies (getf opts :rate) train)
@@ -368,7 +386,7 @@
             (setf history (subseq history 0 256)))
           (save-checkpoint path
                            (list :format 2 :generation gen :rng *rng* :node-history *node-history* :next-node-id *next-node-id* :population pop :champion champ
-                                 :history history :max-plies max-plies :train train))
+                                 :history history :max-plies max-plies :train train :expanded-benchmark expanded))
           (format t "~&~S~%" stats) (finish-output))))
     (when champ
       (let ((b (benchmark champ max-plies)))
@@ -376,7 +394,7 @@
         (push (list :generation gen :final-benchmark b) history)
         (save-checkpoint path
                          (list :format 2 :generation gen :rng *rng* :node-history *node-history* :next-node-id *next-node-id* :population pop :champion champ
-                               :history history :max-plies max-plies :train train))))
+                               :history history :max-plies max-plies :train train :expanded-benchmark expanded))))
     (format t "~&Checkpoint ~A, generation ~D.~%" path gen)))
 (defun run-tests ()
   ;; Check full BPTT gradients, including recurrent and hidden-node edges.
@@ -412,6 +430,9 @@
       (assert (equal (net-node-ids a) (net-node-ids b)))
       (assert (= 2 (net-nodes a)))
       (assert (= (net-nodes a) (net-nodes (cross-net a b))))))
+  (dolist (op (append *training-starts* *holdouts* *extra-holdouts*))
+    (request op)
+    (assert (first (request "snapshot"))))
   (request "start")
   (destructuring-bind (s moves) (request "snapshot")
     (assert (= 1 (first s))) (assert (= 20 (length moves))) (assert (null (second s))))
