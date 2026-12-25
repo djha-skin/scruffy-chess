@@ -1,5 +1,6 @@
 # First pilot, 2026-12-24
 
+Historical experiment recorded before the all-Common-Lisp native rules port; the old adapter is no longer part of the current source tree.
 Personal laptop, SBCL 2.6.2 under Roswell. Single CPU core (taskset), nice 10,
 Python adapter python-chess 1.999/chess 1.11.2. Seed 77, population 4,
 8 generations, 100-ply cap, fixed color-paired 8-game benchmark every four

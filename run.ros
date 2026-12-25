@@ -6,4 +6,4 @@ exec ros -Q -- $0 "$@"
 (require :asdf)
 (asdf:load-asd (merge-pathnames "scruffy-chess.asd" (uiop:pathname-directory-pathname *load-truename*)))
 (asdf:load-system "scruffy-chess")
-(defun main (&rest argv) (scruffy-chess:main argv))
+(defun main (&rest argv) (terpri) (scruffy-chess:main argv))
