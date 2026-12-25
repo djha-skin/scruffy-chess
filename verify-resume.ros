@@ -1,0 +1,14 @@
+#!/bin/sh
+#|-*- mode:lisp -*-|#
+#|
+exec ros -Q -- $0 "$@"
+|#
+(require :asdf)
+(asdf:load-asd (merge-pathnames "scruffy-chess.asd" (uiop:pathname-directory-pathname *load-truename*)))
+(asdf:load-system "scruffy-chess")
+(defun main (left right)
+  (let ((a (scruffy-chess::load-checkpoint left))
+        (b (scruffy-chess::load-checkpoint right)))
+    (dolist (key '(:generation :rng :node-history :next-node-id :population :champion))
+      (assert (equalp (getf a key) (getf b key)) () "Mismatch ~S" key))
+    (format t "Checkpoints equivalent: generation, PRNG, innovations, population, champion.~%")))
