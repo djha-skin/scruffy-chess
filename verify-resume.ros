@@ -9,6 +9,6 @@ exec ros -Q -- $0 "$@"
 (defun main (left right)
   (let ((a (scruffy-chess::load-checkpoint left))
         (b (scruffy-chess::load-checkpoint right)))
-    (dolist (key '(:generation :rng :node-history :next-node-id :population :champion))
+    (dolist (key '(:generation :rng :node-history :next-node-id :population :champion :development-best :baseline-model :baseline-generation :species-threshold))
       (assert (equalp (getf a key) (getf b key)) () "Mismatch ~S" key))
-    (format t "Checkpoints equivalent: generation, PRNG, innovations, population, champion.~%")))
+    (format t "Checkpoints equivalent: generation, PRNG, innovations, population, champion, development ratchet and diversity threshold.~%")))

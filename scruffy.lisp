@@ -7,6 +7,7 @@
 (defvar *rng* 1)
 (defvar *node-history* nil)
 (defvar *next-node-id* 1)
+(defvar *species-threshold* .35d0)
 (defun next-rng ()
   (setf *rng* (ldb (byte 64 0) (+ (* *rng* 6364136223846793005) 1442695040888963407))))
 (defun pick (n) (mod (ash (next-rng) -32) n))
@@ -84,12 +85,27 @@
     (+ (/ (- (+ (length (net-genes a)) (length (net-genes b))) (* 2 matches))
           (max 1d0 (+ (length (net-genes a)) (length (net-genes b)))))
        (* .15d0 (/ diff (max 1 matches))))))
-(defun species-groups (pop)
+(defun species-groups (pop &optional (threshold *species-threshold*))
   (let ((groups nil))
     (loop for n in pop for i from 0 do
-      (let ((g (find-if (lambda (members) (< (topology-distance n (nth (first members) pop)) .35d0)) groups)))
+      (let ((g (find-if (lambda (members) (< (topology-distance n (nth (first members) pop)) threshold)) groups)))
         (if g (setf (cdr (last g)) (list i)) (push (list i) groups))))
     (nreverse groups)))
+(defun next-species-threshold (threshold species population)
+  ;; Target two to three niches for the six-member experiment. Scale the
+  ;; upper target for larger populations without rewarding model size.
+  (let ((target-min (if (>= population 3) 2 1))
+        (target-max (max 2 (ceiling population 2))))
+    (clip (cond ((< species target-min) (* threshold .9d0))
+                ((> species target-max) (* threshold 1.1d0))
+                (t threshold))
+          .01d0 .65d0)))
+(defun breed-in-niche (pop scores group)
+  (let* ((a (nth (pick (length group)) group))
+         (b (nth (pick (length group)) group))
+         (fitter (if (>= (aref scores a) (aref scores b)) a b))
+         (other (if (= fitter a) b a)))
+    (mutate-net (cross-net (nth fitter pop) (nth other pop)))))
 (defun mutate-net (parent)
   (let ((n (clone-net parent)))
     (dolist (g (net-genes n))
@@ -194,25 +210,40 @@
     "fen 1k6/8/1K6/8/8/8/8/5Q2 w - - 0 1"
     "fen 8/8/8/8/8/6k1/8/R5K1 b - - 0 1"
     "fen 8/8/8/8/1K6/2P5/8/1k6 w - - 0 1"))
-(defparameter *holdouts*
+(defparameter *development-starts*
   '("start c2c4 e7e5 b1c3"
     "start e2e4 e7e6 d2d4 d7d5"
     "start g1f3 d7d5 g2g3"
     "fen 8/8/5K2/4Q3/6k1/8/8/8 b - - 0 1"))
-(defparameter *extra-holdouts*
+(defparameter *extra-development-starts*
   '("start d2d4 g8f6 c2c4 e7e6"
     "start b2b3 e7e5 c1b2"
     "fen 8/8/8/4k3/8/4P3/4K3/8 w - - 0 1"
     "fen 8/8/8/8/2k5/8/2K5/4R3 w - - 0 1"))
+;; Locked audit-v1 positions, disjoint from the self-play curriculum and
+;; repeated development benchmark. Never evaluated while selecting models.
+(defparameter *audit-starts-v1*
+  '("start e2e4 c7c6 d2d4 d7d5"
+    "start d2d4 f7f5"
+    "start e2e4 d7d6 d2d4 g8f6"
+    "start d2d4 d7d5 c1f4"
+    "start e2e4 d7d5 e4d5 d8d5"
+    "start g1f3 g8f6 c2c4 g7g6"
+    "start b1c3 d7d5 e2e4"
+    "start f2f4 d7d5"
+    "fen 8/8/5K2/8/6k1/8/8/3R4 w - - 0 1"
+    "fen 8/8/8/3k4/8/4P3/3K4/8 w - - 0 1"
+    "fen 8/8/6k1/8/5K2/8/8/2Q5 w - - 0 1"
+    "fen 8/8/8/8/2K5/8/2k5/5r2 b - - 0 1"))
 (defun points (result sign)
   ;; Capped outcomes count as half a point for comparison, but no training.
   (if (null result) .5d0 (/ (+ 1d0 (* sign result)) 2d0)))
-(defun benchmark (champ max-plies)
-  (let ((*rng* 1729) (wins 0) (losses 0) (draws 0) (caps 0) (plies 0))
-    (dolist (opening *holdouts*)
+(defun benchmark (champ max-plies &optional (positions *development-starts*) (seed 1729))
+  (let ((*rng* seed) (wins 0) (losses 0) (draws 0) (caps 0) (plies 0))
+    (dolist (opening positions)
       (dolist (side '(1 -1))
         ;; Frozen seed resets for matched opening, irrespective of evolution RNG.
-        (let ((*rng* (+ 1729 (position opening *holdouts* :test #'equal))))
+        (let ((*rng* (+ seed (position opening positions :test #'equal))))
           (multiple-value-bind (result n)
               (if (= side 1) (play-game champ :material opening max-plies)
                   (play-game :material champ opening max-plies))
@@ -222,7 +253,26 @@
                   ((= result side) (incf wins))
                   (t (incf losses)))))))
     (list :wins wins :losses losses :draws draws :caps caps :plies plies
-          :score (/ (+ wins (* .5d0 (+ draws caps))) (* 2 (length *holdouts*))))))
+          :score (/ (+ wins (* .5d0 (+ draws caps))) (* 2 (length positions))))))
+(defun better-development-p (candidate incumbent)
+  (or (null incumbent)
+      (> (getf candidate :score) (getf incumbent :score))
+      (and (= (getf candidate :score) (getf incumbent :score))
+           (< (getf candidate :caps) (getf incumbent :caps)))))
+(defun update-ratchet (best champ gen bench)
+  (if (better-development-p bench (getf best :benchmark))
+      (values (list :generation gen :benchmark (copy-list bench) :model (clone-net champ)) t)
+      (values best nil)))
+(defun best-artifact-path (checkpoint)
+  (let ((p (pathname checkpoint)))
+    (make-pathname :name (concatenate 'string (pathname-name p) "-best") :defaults p)))
+(defun write-best-artifact (checkpoint best)
+  (when best
+    (save-checkpoint (best-artifact-path checkpoint)
+                     (list :model-format 1 :criterion :development-audit-not-used
+                           :generation (getf best :generation)
+                           :benchmark (getf best :benchmark)
+                           :model (getf best :model)))))
 (defun save-checkpoint (path value)
   (setf path (merge-pathnames path (uiop:getcwd)))
   (ensure-directories-exist path)
@@ -260,111 +310,157 @@
             (incf loss l) (incf updates k)))))
     (let* ((rank (stable-sort (loop for i below count collect i) #'> :key (lambda (i) (aref scores i))))
            (elite (clone-net (nth (first rank) pop)))
-           (species (species-groups pop))
-           (next
-             (cons (clone-net elite)
-                   (loop repeat (1- count)
-                         collect
-                         ;; Uniform species selection protects novel topologies;
-                         ;; select the fitter of two members within the niche.
-                         (let* ((group (nth (pick (length species)) species))
-                                (a (nth (pick (length group)) group))
-                                (b (nth (pick (length group)) group))
-                                (fitter (if (>= (aref scores a) (aref scores b)) a b))
-                                (other (if (= fitter a) b a)))
-                           (mutate-net (cross-net (nth fitter pop) (nth other pop))))))))
+           (threshold *species-threshold*)
+           (species (species-groups pop threshold))
+           ;; Reserve a mutated descendant for every niche except the
+           ;; global elite's niche, which already has a protected member.
+           (protected (loop for group in species
+                            unless (member (first rank) group)
+                              collect (breed-in-niche pop scores group)))
+           (next (append (list (clone-net elite)) protected
+                         (loop repeat (- count 1 (length protected))
+                               collect (breed-in-niche pop scores
+                                                      (nth (pick (length species)) species))))))
+      (setf *species-threshold* (next-species-threshold threshold (length species) count))
       (values next elite
               (list :generation gen :games count :decisive wins :draws draws :caps caps
                     :plies plies :updates updates :mean-loss (if (zerop updates) nil (/ loss updates))
                     :best-fitness (aref scores (first rank)) :species (length species)
+                    :species-threshold threshold :next-species-threshold *species-threshold*
                     :elite-nodes (net-nodes elite) :elite-genes (length (net-genes elite))
                     :population-max-nodes (apply #'max (mapcar #'net-nodes next))
                     :population-max-genes (apply #'max (mapcar (lambda (n) (length (net-genes n))) next)))))))
 (defun parse (args)
   (let ((opts (list :population 6 :generations 5 :max-plies 100 :seed 77
                     :checkpoint "runs/latest.sexp" :rate .015d0 :train t
-                    :benchmark-every 5 :seconds nil :resume nil :test nil :expanded-benchmark nil :stop-file nil)))
+                    :benchmark-every 5 :seconds nil :resume nil :test nil :expanded-benchmark nil :stop-file nil :resume-from nil :final-audit nil)))
     (loop while args for a = (pop args) do
       (cond ((equal a "--test") (setf (getf opts :test) t))
             ((equal a "--resume") (setf (getf opts :resume) t))
             ((equal a "--evolution-only") (setf (getf opts :train) nil))
             ((equal a "--expanded-benchmark") (setf (getf opts :expanded-benchmark) t))
+            ((equal a "--final-audit") (setf (getf opts :final-audit) t))
             (t (let* ((key (cdr (assoc a '(("--population" . :population) ("--generations" . :generations)
                                              ("--max-plies" . :max-plies) ("--seed" . :seed)
                                              ("--checkpoint" . :checkpoint) ("--benchmark-every" . :benchmark-every)
-                                             ("--seconds" . :seconds) ("--stop-file" . :stop-file)) :test #'equal)))
+                                             ("--seconds" . :seconds) ("--stop-file" . :stop-file) ("--resume-from" . :resume-from)) :test #'equal)))
                       (v (or (pop args) (error "Missing value for ~A" a))))
                  (unless key (error "Unknown option ~A" a))
-                 (setf (getf opts key) (if (member key '(:checkpoint :stop-file)) v (parse-integer v)))))))
+                 (setf (getf opts key) (if (member key '(:checkpoint :stop-file :resume-from)) v (parse-integer v)))))))
     (assert (<= 2 (getf opts :population) 32))
     (dolist (key '(:generations :max-plies :benchmark-every)) (assert (> (getf opts key) 0)))
+    (assert (not (and (getf opts :resume) (getf opts :resume-from))))
     opts))
 (defun run-experiment (opts)
   (let* ((*rng* (getf opts :seed)) (*node-history* nil) (*next-node-id* 1)
+         (*species-threshold* .35d0)
          (*print-pretty* nil)
          (expanded (getf opts :expanded-benchmark))
-         (*holdouts* (if expanded (append *holdouts* *extra-holdouts*) *holdouts*))
+         (*development-starts* (if expanded (append *development-starts* *extra-development-starts*) *development-starts*))
          (path (getf opts :checkpoint))
-         (resume (getf opts :resume))
-         (saved (and resume (load-checkpoint path)))
+         (migration (getf opts :resume-from))
+         (source (or migration (and (getf opts :resume) path)))
+         (saved (and source (load-checkpoint source)))
+         (old-format (and saved (getf saved :format)))
          (gen (if saved (getf saved :generation) 0))
          (pop (if saved (getf saved :population)
                   (let ((founder (initial-net)))
                     (loop for i below (getf opts :population)
                           collect (if (zerop i) founder (mutate-net founder))))))
-         (champ (and saved (getf saved :champion)))
+         (champ (if saved (getf saved :champion) (clone-net (first pop))))
          (history (and saved (getf saved :history)))
+         (best (and (= (or old-format 0) 3) (getf saved :development-best)))
+         (baseline-model (if best (getf saved :baseline-model) (clone-net champ)))
+         (baseline-generation (if best (getf saved :baseline-generation) gen))
+         (audit (and (= (or old-format 0) 3) (getf saved :final-audit)))
          (max-plies (getf opts :max-plies))
          (train (getf opts :train))
+         (interval (getf opts :benchmark-every))
          (start (time-seconds))
          (seconds (getf opts :seconds)) (stop-file (getf opts :stop-file)))
+    (when migration
+      (assert (not (probe-file path)) () "Migration destination already exists")
+      (assert (not (equal (truename source) (ignore-errors (truename path)))))
+      (assert (= 2 old-format) () "Explicit --resume-from is for immutable format-2 migration"))
     (when saved
-      (assert (= 2 (getf saved :format)))
+      (assert (or (and migration (= 2 old-format)) (= 3 old-format))
+              () "Use --resume-from for format-2 checkpoint migration")
       (assert (and (= (length pop) (getf opts :population))
                    (eql train (getf saved :train))
                    (eql expanded (getf saved :expanded-benchmark))
                    (= max-plies (getf saved :max-plies))))
+      (when (= 3 old-format)
+        (assert (= interval (getf saved :benchmark-every)))
+        (setf *species-threshold* (getf saved :species-threshold))
+        (when (and audit (getf opts :final-audit))
+          (error "Audit-v1 already evaluated; do not reuse it as fresh evidence")))
       (setf *rng* (getf saved :rng) *node-history* (getf saved :node-history)
             *next-node-id* (getf saved :next-node-id)))
-    ;; Snapshot the starting member on a held-out test once, without selection.
-    (unless saved
-      (let ((b (benchmark (first pop) max-plies)))
-        (format t "~&Initial held-out: ~S~%" b)
-        (setf champ (clone-net (first pop)))
-        (push (list :generation gen :benchmark b) history)
-        (save-checkpoint path
-                         (list :format 2 :generation gen :rng *rng* :node-history *node-history*
-                               :next-node-id *next-node-id* :population pop :champion champ
-                               :history history :max-plies max-plies :train train
-                               :expanded-benchmark expanded))
-        (finish-output)))
-    (loop repeat (getf opts :generations)
-          while (and (or (not seconds) (< (- (time-seconds) start) seconds))
-                     (not (and stop-file (probe-file stop-file)))) do
-      (let ((gstart (time-seconds)))
-        (multiple-value-bind (new elite stats)
-            (generation-step pop gen max-plies (getf opts :rate) train)
-          (setf pop new champ elite)
-          (incf gen)
-          (setf stats (append stats (list :completed-generation gen
-                                        :seconds (coerce (- (time-seconds) gstart) 'double-float))))
-          (when (zerop (mod gen (getf opts :benchmark-every)))
-            (setf stats (append stats (list :benchmark (benchmark champ max-plies)))))
-          (push stats history)
-          (when (> (length history) 256)
-            (setf history (subseq history 0 256)))
-          (save-checkpoint path
-                           (list :format 2 :generation gen :rng *rng* :node-history *node-history* :next-node-id *next-node-id* :population pop :champion champ
-                                 :history history :max-plies max-plies :train train :expanded-benchmark expanded))
-          (format t "~&~S~%" stats) (finish-output))))
-    (when champ
+    (labels ((persist ()
+               (save-checkpoint path
+                  (list :format 3 :generation gen :rng *rng* :node-history *node-history*
+                        :next-node-id *next-node-id* :population pop :champion champ
+                        :history history :max-plies max-plies :train train
+                        :expanded-benchmark expanded :benchmark-every interval
+                        :species-threshold *species-threshold*
+                        :development-best best :baseline-model baseline-model
+                        :baseline-generation baseline-generation :final-audit audit))))
+      ;; The migrated prior last model is the initial ratchet candidate. It is
+      ;; re-evaluated on the existing development set, not on fresh audit-v1.
+      (unless best
+        (let ((b (benchmark champ max-plies)))
+          (setf best (update-ratchet nil champ gen b))
+          (format t "~&Initial development: ~S~%" b)
+          (format t "~&Starting generation: ~D~%" gen)
+          (push (list :generation gen :benchmark b) history)
+          (persist)
+          (finish-output)))
+      ;; The last checkpoint embeds the best model, so interrupted best-file
+      ;; writes can always be repaired without re-running any evaluation.
+      (write-best-artifact path best)
+      (loop repeat (getf opts :generations)
+            while (and (or (not seconds) (< (- (time-seconds) start) seconds))
+                       (not (and stop-file (probe-file stop-file)))) do
+        (let ((gstart (time-seconds)) (improved nil))
+          (multiple-value-bind (new elite stats)
+              (generation-step pop gen max-plies (getf opts :rate) train)
+            (setf pop new champ elite)
+            (incf gen)
+            (setf stats (append stats (list :completed-generation gen
+                                          :seconds (coerce (- (time-seconds) gstart) 'double-float))))
+            (when (zerop (mod gen interval))
+              (let ((bench (benchmark champ max-plies)))
+                (multiple-value-setq (best improved) (update-ratchet best champ gen bench))
+                (setf stats (append stats (list :benchmark bench
+                                               :development-best-generation (getf best :generation)
+                                               :development-best-benchmark (getf best :benchmark)
+                                               :ratcheted improved)))))
+            (push stats history)
+            (when (> (length history) 256)
+              (setf history (subseq history 0 256)))
+            (persist)
+            (when improved (write-best-artifact path best))
+            (format t "~&~S~%" stats) (finish-output))))
+      ;; Off-grid end snapshots are diagnostics only, not ratchet candidates:
+      ;; a pause/resume can neither add extra selection events nor change PRNG.
       (let ((b (benchmark champ max-plies)))
-        (format t "~&Final held-out: ~S~%" b)
+        (format t "~&Final development (last): ~S~%" b)
+        (format t "~&Development best: ~S~%" (list :generation (getf best :generation)
+                                                   :benchmark (getf best :benchmark)))
         (push (list :generation gen :final-benchmark b) history)
-        (save-checkpoint path
-                         (list :format 2 :generation gen :rng *rng* :node-history *node-history* :next-node-id *next-node-id* :population pop :champion champ
-                               :history history :max-plies max-plies :train train :expanded-benchmark expanded))))
-    (format t "~&Checkpoint ~A, generation ~D.~%" path gen)))
+        (persist))
+      ;; Audit-v1 is explicitly final-only. It never participates in
+      ;; reproduction, threshold adjustment or ratchet selection.
+      (when (and (getf opts :final-audit)
+                 (not (and stop-file (probe-file stop-file))))
+        (let ((base (benchmark baseline-model max-plies *audit-starts-v1* 9119))
+              (chosen (benchmark (getf best :model) max-plies *audit-starts-v1* 9119)))
+          (setf audit (list :set :audit-v1 :baseline-generation baseline-generation
+                            :best-generation (getf best :generation)
+                            :baseline base :ratchet chosen))
+          (persist)
+          (format t "~&Final fresh audit: ~S~%" audit)))
+      (format t "~&Checkpoint ~A, generation ~D.~%" path gen))))
 (defun run-tests ()
   ;; Check full BPTT gradients, including recurrent and hidden-node edges.
   (let* ((*rng* 13)
@@ -399,7 +495,7 @@
       (assert (equal (net-node-ids a) (net-node-ids b)))
       (assert (= 2 (net-nodes a)))
       (assert (= (net-nodes a) (net-nodes (cross-net a b))))))
-  (dolist (op (append *training-starts* *holdouts* *extra-holdouts*))
+  (dolist (op (append *training-starts* *development-starts* *extra-development-starts* *audit-starts-v1*))
     (native-start op)
     (assert (first (native-snapshot))))
   (native-start "start")
@@ -435,7 +531,18 @@
   (assert (eql 1 (second (first (native-snapshot)))))
   (native-start "fen 8/8/8/8/2k5/8/2K5/4R3 w - - 100 51")
   (assert (eql 0 (second (first (native-snapshot)))))
-  (format t "~&Tests passed: BPTT, inheritance, innovations, native perft, legality, terminal/draw policy, repetition and cap.~%"))
+  (let* ((a (initial-net))
+         (b (update-ratchet nil a 3 '(:score 0.25d0 :caps 2)))
+         (prior (clone-net (getf b :model))))
+    (setf (gene-weight (first (net-genes a))) 2d0)
+    (assert (equalp prior (getf b :model)))
+    (assert (eq b (update-ratchet b a 4 '(:score 0.24d0 :caps 0))))
+    (assert (eq b (update-ratchet b a 5 '(:score 0.25d0 :caps 3))))
+    (assert (= 6 (getf (update-ratchet b a 6 '(:score 0.25d0 :caps 1)) :generation))))
+  (assert (< (next-species-threshold .35d0 1 6) .35d0))
+  (assert (= (next-species-threshold .35d0 3 6) .35d0))
+  (assert (> (next-species-threshold .35d0 5 6) .35d0))
+  (format t "~&Tests passed: BPTT, inheritance, innovations, native perft, legality, terminal/draw policy, repetition, cap, ratchet and adaptive diversity.~%"))
 (defun main (args)
   (let ((opts (parse args)))
     (if (getf opts :test) (run-tests) (run-experiment opts))))

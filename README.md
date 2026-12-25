@@ -49,7 +49,9 @@ learning modules. No trained weights, results or credentials are tracked.
 - NEAT-inspired mutations perturb weights, add/delete edges, create recurrent
   connections and split edges with uniquely marked nodes. Historical split
   innovations and connection endpoint signatures align homologous genes for
-  crossover. Simple topology-distance niches diversify reproduction.
+  crossover. Adaptive topology-distance niches diversify reproduction, targeting two
+  to three niches in the six-member population. A mutated descendant is
+  reserved for every non-elite niche; the global elite is preserved.
   Crossover preserves the fitter parent's topology and samples homologous
   weights. This is a compact NEAT variant, not an exact reproduction of
   Stanley's original species and innovation-management algorithms.
@@ -58,17 +60,18 @@ learning modules. No trained weights, results or credentials are tracked.
   parameters; then BPTT learns the actual final outcome, mapped to each
   side-to-move perspective, on the positions seen by that member.
   Truncated games provide no target. Genuine draws train toward zero.
-  Inherited offspring receive updated parent weights. Selection uses only
-  population game results, never benchmark results. A same-game-budget
+  Inherited offspring receive updated parent weights. Reproduction uses only
+  population game results; the separate development ratchet preserves
+  verified candidates without feeding them back into breeding. A same-game-budget
   evolution-only control disables BPTT.
 - A rotating curriculum mixes ordinary openings and legal simplified endgames,
   which provide occasional real terminal feedback despite very shallow search.
-  The independent benchmark uses unseen openings and endgames, color-swapped
-  against frozen material-only play. Default: eight games; expanded: 16 with
+  The repeated development benchmark uses disjoint openings and endgames,
+  color-swapped against frozen material-only play. Default: eight games; expanded: 16 with
   `--expanded-benchmark`. A cap is recorded separately from actual draws and
-  gives half a point for the exploratory score. Repeatedly reporting these same
-  positions means these are development holdouts, not a forever-untouched
-  scientific test set: reserve a new locked test before serious claims.
+  gives half a point for the exploratory score. The repeated set is used to select the preserved model, so is development
+  data, not an independent strength test. A separately locked fresh
+  audit-v1 is evaluated only at normal completion when explicitly enabled.
 
 Queen generates legal moves, including castling, promotion and en passant.
 Scruffy explicitly records the actual game history with exact position keys
@@ -93,8 +96,10 @@ outcomes, and history. See [verification notes](docs/native.md).
 The experiment logs generations, outcomes (including caps), BPTT sample count,
 loss, best within-population fitness, topology sizes, niches, and wall-clock
 time. A complete checkpoint is atomically written after every generation and
-at exit. It records population, champion, innovation history, PRNG state
-and metrics. Resume with the same population, cap, benchmark set and training
+at exit. It records population, last champion, innovation history, PRNG state,
+adaptive niche threshold, migration baseline and development-best model.
+A separate `checkpoint-best.sexp` holds the selected model only; this is
+not a training restart file. Resume with the same population, cap, benchmark set and training
 mode. The generation-boundary deadline and final benchmark may extend total
 wall time slightly beyond the requested time.
 
@@ -140,6 +145,37 @@ systemd user services. Complete metrics are logged, while checkpoint history
 retains the last 256 generations to avoid unbounded rewriting.
 All chess computation is local; there is no game-server traffic. Do not
 contend with another three-core live engine on a four-core Pi.
+
+### Continue a completed format-2 experiment
+
+The previous arm checkpoints remain untouched. Pass the completed previous
+run directory as a fourth launcher argument to migrate immutable copies
+into new arm directories, preserving seed, RNG, innovation state, population,
+and last model. This is a **new continuation variant** with adaptive diversity
+and a development ratchet, not an extension of the old fixed-threshold
+experiment under identical conditions. Both paired treatments use precisely
+the same new selection rules. A four-hour continuation is:
+
+```sh
+./start-paired.sh scruffy-continue runs/paired-continue 14400 ../previous-project/runs/previous-run
+./monitor.ros runs/paired-continue
+```
+
+The ratchet evaluates the initial migrated champion and then the last
+within-population elite every fixed 50-generation boundary against the
+same 16-game development set. It stores the higher score (capped outcomes
+count half a point); ties prefer fewer caps, otherwise retain the earlier
+model. Off-grid stop/resume snapshots remain diagnostic and are not extra
+selection opportunities. Neither this ratchet nor the fresh audit changes
+the evolving population. At normal completion only, the explicit
+`--final-audit` option compares the immutable migrated baseline and chosen
+development-best model against the same **24 fresh games** in audit-v1.
+Those results are not used for model selection. An audit evaluated once is
+not fresh for later decisions; no repeat final audit on the same checkpoint.
+An interrupted stop does not expose the fresh audit.
+
+See [ratchet methodology](docs/ratchet.md), including restart and migration
+verification.
 
 The original proof-of-concept [pilot report](docs/pilot.md) is preserved
 for historical reference only. Its old runtime and dependency are no longer

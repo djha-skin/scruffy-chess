@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-if [[ $# != 5 || ! $2 =~ ^[0-9]+$ || ! $4 =~ ^[1-9][0-9]*$ || ! $5 =~ ^[0-9]+$ ]]; then
-    echo "usage: $0 ARM_DIRECTORY SEED {lamarckian|evolution-only} SECONDS CPU" >&2
+if [[ ( $# != 5 && $# != 6 ) || ! $2 =~ ^[0-9]+$ || ! $4 =~ ^[1-9][0-9]*$ || ! $5 =~ ^[0-9]+$ ]]; then
+    echo "usage: $0 ARM_DIRECTORY SEED {lamarckian|evolution-only} SECONDS CPU [FORMAT2_SOURCE_CHECKPOINT]" >&2
     exit 2
 fi
 dir="$(realpath -m "$1")"
@@ -17,6 +17,15 @@ if [[ -e "$dir" ]]; then
     echo "Refusing existing arm directory: $dir" >&2; exit 2
 fi
 mkdir -p "$dir"
+if [[ $# = 6 ]]; then
+    source=$(realpath "$6")
+    test -s "$source"
+    cp --reflink=auto --preserve=timestamps "$source" "$dir/source-format2.sexp"
+    cmp -s "$source" "$dir/source-format2.sexp"
+    chmod a-w "$dir/source-format2.sexp"
+    (cd "$dir"; sha256sum source-format2.sexp >source.sha256)
+    extra+=(--resume-from "$dir/source-format2.sexp" --final-audit)
+fi
 status() {
     printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$mode" "$seed" "$cpu" "$1" >"$dir/status.tsv.tmp"
     mv "$dir/status.tsv.tmp" "$dir/status.tsv"
