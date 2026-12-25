@@ -1,9 +1,9 @@
 (in-package #:scruffy-chess)
 
-(defconstant +inputs+ 780)
+(defconstant +inputs+ 64)
 (defconstant +steps+ 3)
-(defconstant +max-nodes+ 12)
-(defconstant +max-edges+ 200)
+(defconstant +max-nodes+ 24)
+(defconstant +max-edges+ 512)
 (defvar *rng* 1)
 (defvar *node-history* nil)
 (defvar *next-node-id* 1)
@@ -34,10 +34,16 @@
     (push (make-g kind from to weight) (net-genes n))
     t))
 (defun initial-net ()
-  (let ((n (make-net)))
+  ;; Four hidden recurrent units and one scalar output. Dense grouped
+  ;; inputs, small recurrent connections, zero biases (learned normally).
+  (let ((n (make-net :nodes 5 :node-ids '(0 1 2 3 4))))
+    (loop for h from 1 to 4 do
+      (dotimes (i +inputs+) (add-gene n :input i h (jitter .15d0)))
+      (loop for from from 1 to 4 do (add-gene n :rec from h (jitter .12d0)))
+      (add-gene n :rec h 0 (jitter .25d0))
+      (add-gene n :bias 0 h 0d0))
     (add-gene n :bias 0 0 0d0)
-    (loop repeat 48 do (add-gene n :input (pick +inputs+) 0 (jitter .15d0)))
-    (add-gene n :rec 0 0 (jitter .3d0))
+    (setf *next-node-id* 5)
     n))
 ;; Persistent connection signatures are innovation markings: external input index
 ;; or globally assigned recurrent node ID plus target node ID. A split of the
@@ -123,12 +129,21 @@
                                         (net-genes n) :count 1))))))
     n))
 (defun feature-vector (indices)
-  (let ((v (make-array +inputs+ :element-type 'bit :initial-element 0)))
-    (dolist (i indices v) (setf (sbit v i) 1))))
+  ;; For each relative-colour/piece plane: four quadrant counts and total.
+  ;; Scale by 8, retain four castling flags. No hardcoded piece values.
+  (let ((v (vec +inputs+)))
+    (dolist (i indices v)
+      (cond ((< i 768)
+             (let* ((plane (floor i 64)) (sq (mod i 64))
+                    (q (+ (if (>= (mod sq 8) 4) 1 0)
+                          (if (>= (floor sq 8) 4) 2 0))))
+               (incf (aref v (+ (* plane 5) q)) .125d0)
+               (incf (aref v (+ (* plane 5) 4)) .125d0)))
+            ((<= 768 i 771) (setf (aref v (+ 60 (- i 768))) 1d0))))))
 (defun source-value (g x prev)
   (ecase (gene-kind g)
     (:bias 1d0)
-    (:input (coerce (sbit x (gene-from g)) 'double-float))
+    (:input (aref x (gene-from g)))
     (:rec (aref prev (gene-from g)))))
 (defun forward (n x)
   (let* ((states (make-array (1+ +steps+)))
@@ -178,6 +193,19 @@
   (destructuring-bind (turn terminal material features) state
     (cond ((not (null terminal)) (coerce terminal 'double-float))
           ((eq n :material) (clip (tanh (/ material 8d0)) -.999999d0 .999999d0))
+          ((eq n :random) 0d0)
+          ((member n '(:center :pawn-progress))
+           (let ((bonus 0d0))
+             (dolist (f features)
+               (when (< f 768)
+                 (let* ((plane (floor f 64)) (sq (mod f 64))
+                        (own (< plane 6)) (rank (floor sq 8)) (file (mod sq 8))
+                        (side (if own turn (- turn))))
+                   (incf bonus (* side
+                          (if (eq n :center)
+                              (if (and (<= 2 rank 5) (<= 2 file 5)) .08d0 0d0)
+                              (if (zerop (mod plane 6)) (* .05d0 (if own rank (- 7 rank))) 0d0)))))))
+             (clip (tanh (/ (+ material bonus) 8d0)) -.999999d0 .999999d0)))
           (t (* turn (clip (forward n (feature-vector features)) -.999999d0 .999999d0))))))
 (defun choose-move (n state options)
   (let ((best most-negative-double-float) (ties nil) (turn (first state)))
@@ -211,30 +239,29 @@
     "fen 8/8/8/8/8/6k1/8/R5K1 b - - 0 1"
     "fen 8/8/8/8/1K6/2P5/8/1k6 w - - 0 1"))
 (defparameter *development-starts*
-  '("start c2c4 e7e5 b1c3"
-    "start e2e4 e7e6 d2d4 d7d5"
-    "start g1f3 d7d5 g2g3"
-    "fen 8/8/5K2/4Q3/6k1/8/8/8 b - - 0 1"))
+  '("start e2e4 e7e5 f2f4" "start d2d4 d7d5 g1f3 g8f6"
+    "start c2c4 c7c5" "start g1f3 d7d5 d2d4"))
 (defparameter *extra-development-starts*
-  '("start d2d4 g8f6 c2c4 e7e6"
-    "start b2b3 e7e5 c1b2"
-    "fen 8/8/8/4k3/8/4P3/4K3/8 w - - 0 1"
-    "fen 8/8/8/8/2k5/8/2K5/4R3 w - - 0 1"))
-;; Locked audit-v1 positions, disjoint from the self-play curriculum and
-;; repeated development benchmark. Never evaluated while selecting models.
+  '("start e2e4 c7c5 g1f3 d7d6" "start d2d4 g8f6 c2c4 g7g6"
+    "fen 8/8/8/8/4k3/8/4K3/7R w - - 0 1"
+    "fen 8/8/8/2K5/8/2k5/4p3/8 b - - 0 1"))
 (defparameter *audit-starts-v1*
-  '("start e2e4 c7c6 d2d4 d7d5"
-    "start d2d4 f7f5"
-    "start e2e4 d7d6 d2d4 g8f6"
-    "start d2d4 d7d5 c1f4"
-    "start e2e4 d7d5 e4d5 d8d5"
-    "start g1f3 g8f6 c2c4 g7g6"
-    "start b1c3 d7d5 e2e4"
-    "start f2f4 d7d5"
-    "fen 8/8/5K2/8/6k1/8/8/3R4 w - - 0 1"
-    "fen 8/8/8/3k4/8/4P3/3K4/8 w - - 0 1"
-    "fen 8/8/6k1/8/5K2/8/8/2Q5 w - - 0 1"
-    "fen 8/8/8/8/2K5/8/2k5/5r2 b - - 0 1"))
+  '("start e2e4 e7e5 g1f3 g8f6" "start d2d4 d7d5 c2c4 e7e6"
+    "start e2e4 c7c6 d2d4 d7d5 b1c3" "start c2c4 g8f6 g1f3"
+    "start e2e4 d7d6 d2d4" "start e2e4 e7e6 d2d4 d7d5 b1c3"
+    "start b2b3 d7d5" "start g2g3 d7d5"
+    "fen 8/8/8/5K2/8/5k2/8/2R5 w - - 0 1"
+    "fen 8/8/8/3K4/8/3k4/5P2/8 w - - 0 1"
+    "fen 8/8/8/2k5/8/2K5/8/7r b - - 0 1"
+    "fen 8/8/6K1/8/5k2/8/8/1Q6 w - - 0 1"))
+(defvar *conventional* nil)
+(defvar *sample-seed* 77)
+(defparameter *training-opponents* '(:random :center :pawn-progress))
+(defun training-case (gen i side)
+  (let ((*rng* (+ (* 1000003 *sample-seed*) (* 97 gen) (* 13 i) (if (= side 1) 0 1))))
+    (list (nth (pick (length *training-starts*)) *training-starts*)
+          (nth (pick (length *training-opponents*)) *training-opponents*)
+          (next-rng))))
 (defun points (result sign)
   ;; Capped outcomes count as half a point for comparison, but no training.
   (if (null result) .5d0 (/ (+ 1d0 (* sign result)) 2d0)))
@@ -288,19 +315,19 @@
          (traces (make-array count :initial-element nil))
          (wins 0) (draws 0) (caps 0) (plies 0)
          (loss 0d0) (updates 0))
-    ;; Ring pairing: every member plays once as each color per generation.
-    ;; All games use pre-update weights, so schedule order does not change the opponents.
+    ;; Fixed seeded opponents and positions: both treatments see the
+    ;; exact same schedule, with moves/outcomes naturally model-dependent.
     (dotimes (i count)
-      (let* ((j (mod (1+ i) count))
-             (opening (nth (mod (+ gen i) (length *training-starts*)) *training-starts*)))
-        (multiple-value-bind (result n w-trace b-trace)
-            (play-game (nth i pop) (nth j pop) opening max-plies)
-          (incf plies n)
-          (incf (aref scores i) (points result 1))
-          (incf (aref scores j) (points result -1))
-          (cond ((null result) (incf caps)) ((zerop result) (incf draws)) (t (incf wins)))
-          (push (list result w-trace) (aref traces i))
-          (push (list result b-trace) (aref traces j)))))
+      (dolist (side '(1 -1))
+        (destructuring-bind (opening opponent game-seed) (training-case gen i side)
+          (let ((*rng* game-seed))
+            (multiple-value-bind (result n w-trace b-trace)
+                (if (= side 1) (play-game (nth i pop) opponent opening max-plies)
+                    (play-game opponent (nth i pop) opening max-plies))
+              (incf plies n)
+              (incf (aref scores i) (points result side))
+              (cond ((null result) (incf caps)) ((zerop result) (incf draws)) (t (incf wins)))
+              (push (list result (if (= side 1) w-trace b-trace)) (aref traces i)))))))
     ;; Training after all games. Inheritance copies updated weights, not the old ones.
     (when train
       (dotimes (i count)
@@ -314,16 +341,16 @@
            (species (species-groups pop threshold))
            ;; Reserve a mutated descendant for every niche except the
            ;; global elite's niche, which already has a protected member.
-           (protected (loop for group in species
+           (protected (unless *conventional* (loop for group in species
                             unless (member (first rank) group)
-                              collect (breed-in-niche pop scores group)))
-           (next (append (list (clone-net elite)) protected
+                              collect (breed-in-niche pop scores group))))
+           (next (if *conventional* (mapcar #'clone-net pop) (append (list (clone-net elite)) protected
                          (loop repeat (- count 1 (length protected))
                                collect (breed-in-niche pop scores
-                                                      (nth (pick (length species)) species))))))
+                                                      (nth (pick (length species)) species)))))))
       (setf *species-threshold* (next-species-threshold threshold (length species) count))
       (values next elite
-              (list :generation gen :games count :decisive wins :draws draws :caps caps
+              (list :generation gen :games (* 2 count) :decisive wins :draws draws :caps caps
                     :plies plies :updates updates :mean-loss (if (zerop updates) nil (/ loss updates))
                     :best-fitness (aref scores (first rank)) :species (length species)
                     :species-threshold threshold :next-species-threshold *species-threshold*
@@ -333,12 +360,13 @@
 (defun parse (args)
   (let ((opts (list :population 6 :generations 5 :max-plies 100 :seed 77
                     :checkpoint "runs/latest.sexp" :rate .015d0 :train t
-                    :benchmark-every 5 :seconds nil :resume nil :test nil :expanded-benchmark nil :stop-file nil :resume-from nil :final-audit nil)))
+                    :benchmark-every 5 :seconds nil :resume nil :test nil :expanded-benchmark nil :stop-file nil :resume-from nil :final-audit nil :conventional nil)))
     (loop while args for a = (pop args) do
       (cond ((equal a "--test") (setf (getf opts :test) t))
             ((equal a "--resume") (setf (getf opts :resume) t))
-            ((equal a "--evolution-only") (setf (getf opts :train) nil))
+            ((equal a "--evolution-only") (error "Use --conventional for the matched BPTT baseline"))
             ((equal a "--expanded-benchmark") (setf (getf opts :expanded-benchmark) t))
+            ((equal a "--conventional") (setf (getf opts :conventional) t))
             ((equal a "--final-audit") (setf (getf opts :final-audit) t))
             (t (let* ((key (cdr (assoc a '(("--population" . :population) ("--generations" . :generations)
                                              ("--max-plies" . :max-plies) ("--seed" . :seed)
@@ -354,6 +382,7 @@
 (defun run-experiment (opts)
   (let* ((*rng* (getf opts :seed)) (*node-history* nil) (*next-node-id* 1)
          (*species-threshold* .35d0)
+         (*conventional* (getf opts :conventional)) (*sample-seed* (getf opts :seed))
          (*print-pretty* nil)
          (expanded (getf opts :expanded-benchmark))
          (*development-starts* (if expanded (append *development-starts* *extra-development-starts*) *development-starts*))
@@ -366,31 +395,30 @@
          (pop (if saved (getf saved :population)
                   (let ((founder (initial-net)))
                     (loop for i below (getf opts :population)
-                          collect (if (zerop i) founder (mutate-net founder))))))
+                          collect (clone-net founder)))))
          (champ (if saved (getf saved :champion) (clone-net (first pop))))
          (history (and saved (getf saved :history)))
-         (best (and (= (or old-format 0) 3) (getf saved :development-best)))
+         (best (and (= (or old-format 0) 4) (getf saved :development-best)))
          (baseline-model (if best (getf saved :baseline-model) (clone-net champ)))
          (baseline-generation (if best (getf saved :baseline-generation) gen))
-         (audit (and (= (or old-format 0) 3) (getf saved :final-audit)))
+         (audit (and (= (or old-format 0) 4) (getf saved :final-audit)))
          (max-plies (getf opts :max-plies))
          (train (getf opts :train))
          (interval (getf opts :benchmark-every))
          (start (time-seconds))
          (seconds (getf opts :seconds)) (stop-file (getf opts :stop-file)))
-    (when migration
-      (assert (not (probe-file path)) () "Migration destination already exists")
-      (assert (not (equal (truename source) (ignore-errors (truename path)))))
-      (assert (= 2 old-format) () "Explicit --resume-from is for immutable format-2 migration"))
+    (when migration (error "Structured input representation requires fresh training"))
     (when saved
-      (assert (or (and migration (= 2 old-format)) (= 3 old-format))
-              () "Use --resume-from for format-2 checkpoint migration")
+      (assert (= 4 old-format)
+              () "Structured checkpoint format 4 required")
       (assert (and (= (length pop) (getf opts :population))
                    (eql train (getf saved :train))
                    (eql expanded (getf saved :expanded-benchmark))
                    (= max-plies (getf saved :max-plies))))
-      (when (= 3 old-format)
+      (when (= 4 old-format)
         (assert (= interval (getf saved :benchmark-every)))
+        (assert (eql *conventional* (getf saved :conventional)))
+        (assert (= *sample-seed* (getf saved :sample-seed)))
         (setf *species-threshold* (getf saved :species-threshold))
         (when (and audit (getf opts :final-audit))
           (error "Audit-v1 already evaluated; do not reuse it as fresh evidence")))
@@ -398,7 +426,7 @@
             *next-node-id* (getf saved :next-node-id)))
     (labels ((persist ()
                (save-checkpoint path
-                  (list :format 3 :generation gen :rng *rng* :node-history *node-history*
+                  (list :format 4 :conventional *conventional* :sample-seed *sample-seed* :generation gen :rng *rng* :node-history *node-history*
                         :next-node-id *next-node-id* :population pop :champion champ
                         :history history :max-plies max-plies :train train
                         :expanded-benchmark expanded :benchmark-every interval
@@ -466,7 +494,7 @@
   (let* ((*rng* 13)
          (n (make-net :nodes 2 :genes (list (make-g :bias 0 0 .2d0)
                                             (make-g :bias 0 1 -.1d0)
-                                            (make-g :input 1 1 .4d0)
+                                            (make-g :input 0 1 .4d0)
                                             (make-g :rec 1 0 .7d0)
                                             (make-g :rec 0 1 -.3d0)
                                             (make-g :rec 1 1 .2d0))))
