@@ -156,3 +156,10 @@ GPU architecture, not a claim that GPU now beats the CPU. Further work:
 improve QPU useful arithmetic rate and remove remaining redundant tensor
 operations. Slow first experiments in fused attention and alternate
 Vulkan GEMMs remain disabled in the measured recommended configuration.
+
+Set `NARROW_PADDING=1` with the adaptive grid backend to round immutable
+linear weights to 16 rather than 64 columns when the grid supports them.
+The 128-board fully GPU-resident benchmark improved to 5.808/5.816/5.816 s;
+384-visit search 19.296s, same e2e4, batches, independent parity and no
+throttling. More aggressive row partition grids measured 5.952 and 6.220s,
+so the original-first adaptive selection is retained.

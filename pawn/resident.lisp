@@ -5,8 +5,8 @@
   (:export #:open-pawn-resident #:close-pawn-resident #:resident-forward
            #:resident-profile #:resident-device))
 (in-package #:scruffy.pawn-resident)
-(defstruct resident arena weights padded mark max-batch shared-qpu min-macs norm-row fused-attention direct-small fast-layout regtile batch-qpu fused-layout)
-(defun open-pawn-resident (model library shaders &key (mib 128) (max-batch 128) shared-qpu (min-macs 2000000) norm-row fused-attention direct-small fast-layout regtile batch-qpu fused-layout)
+(defstruct resident arena weights padded mark max-batch shared-qpu min-macs norm-row fused-attention direct-small fast-layout regtile batch-qpu fused-layout narrow-padding)
+(defun open-pawn-resident (model library shaders &key (mib 128) (max-batch 128) shared-qpu (min-macs 2000000) norm-row fused-attention direct-small fast-layout regtile batch-qpu fused-layout narrow-padding)
   (check-type max-batch (integer 1 128))
   (let ((a (open-arena library shaders :mib mib :shared-qpu shared-qpu)) (weights (make-hash-table :test 'equal)) (padded (make-hash-table :test 'equal)))
     (handler-case
@@ -21,7 +21,7 @@
                                     (search ".weight" name :from-end t)
                                     (not (member name '("piece.weight" "castle.weight" "ep.weight") :test #'string=)))
                            (destructuring-bind (k n) shape
-                             (let ((np (* 64 (ceiling n 64))))
+                             (let* ((alignment (if narrow-padding 16 64)) (np (* alignment (ceiling n alignment))))
                                (if (= n np)
                                    (setf (gethash name padded) (list offset k np))
                                    (let ((pv (make-array (* k np) :element-type 'single-float :initial-element 0f0))
@@ -31,7 +31,7 @@
                                      (setf (gethash name padded) (list po k np))))))))))
                    (scruffy.pawn:pawn-model-weights model))
           (make-resident :arena a :weights weights :padded padded :mark (arena-mark a) :max-batch max-batch
-                         :shared-qpu shared-qpu :min-macs min-macs :norm-row norm-row :fused-attention fused-attention :direct-small direct-small :fast-layout fast-layout :regtile regtile :batch-qpu batch-qpu :fused-layout fused-layout))
+                         :shared-qpu shared-qpu :min-macs min-macs :norm-row norm-row :fused-attention fused-attention :direct-small direct-small :fast-layout fast-layout :regtile regtile :batch-qpu batch-qpu :fused-layout fused-layout :narrow-padding narrow-padding))
       (error (e) (close-arena a) (error e)))))
 (defun close-pawn-resident (r) (close-arena (resident-arena r)))
 (defun resident-profile (r) (arena-profile (resident-arena r)))
@@ -104,7 +104,11 @@
     (destructuring-bind (b k n) (w r key)
       (assert (= width k))
       (let* ((packed (gethash key (resident-padded r)))
-             (c (if (and packed (zerop (mod rows 32)) (>= rows 32)
+             (c (if (and packed (>= rows 32)
+                         (let ((np (third packed)))
+                           (or (and (zerop (mod rows 32)) (zerop (mod np 64)))
+                               (and (zerop (mod rows 64)) (zerop (mod np 32)))
+                               (and (zerop (mod rows 128)) (zerop (mod np 16)))))
                          (>= (* rows k n) (resident-min-macs r)))
                     (destructuring-bind (bp kp np) packed
                       (assert (= k kp)) (direct-linear r a bp rows k n np))

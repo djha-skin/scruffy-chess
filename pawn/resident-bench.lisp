@@ -17,7 +17,7 @@
        (b (read-u8 (merge-pathnames "boards.u8" p))) (a (read-u8 (merge-pathnames "aux.u8" p)))
        (pol (lisplighter.ndarray:ndarray-data (lisplighter.ndarray:read-f32-file (merge-pathnames "policy.f32" p) '(8 4096))))
        (val (lisplighter.ndarray:ndarray-data (lisplighter.ndarray:read-f32-file (merge-pathnames "value.f32" p) '(8))))
-       (rv (scruffy.pawn-resident:open-pawn-resident m (second args) (third args) :shared-qpu (not (null (uiop:getenv "SHARED_QPU"))) :min-macs (parse-integer (or (uiop:getenv "RQ_MIN_MACS") "2000000")) :norm-row (not (null (uiop:getenv "NORM_ROW"))) :fused-attention (not (null (uiop:getenv "FUSED_ATTENTION"))) :direct-small (not (null (uiop:getenv "DIRECT_SMALL"))) :fast-layout (not (null (uiop:getenv "FAST_LAYOUT"))) :regtile (not (null (uiop:getenv "REGTILE"))) :batch-qpu (not (null (uiop:getenv "BATCH_QPU"))) :fused-layout (not (null (uiop:getenv "FUSED_LAYOUT"))))))
+       (rv (scruffy.pawn-resident:open-pawn-resident m (second args) (third args) :shared-qpu (not (null (uiop:getenv "SHARED_QPU"))) :min-macs (parse-integer (or (uiop:getenv "RQ_MIN_MACS") "2000000")) :norm-row (not (null (uiop:getenv "NORM_ROW"))) :fused-attention (not (null (uiop:getenv "FUSED_ATTENTION"))) :direct-small (not (null (uiop:getenv "DIRECT_SMALL"))) :fast-layout (not (null (uiop:getenv "FAST_LAYOUT"))) :regtile (not (null (uiop:getenv "REGTILE"))) :batch-qpu (not (null (uiop:getenv "BATCH_QPU")))  :fused-layout (not (null (uiop:getenv "FUSED_LAYOUT"))) :narrow-padding (not (null (uiop:getenv "NARROW_PADDING"))))))
   (unwind-protect
       (progn (format t "Device ~A~%" (scruffy.pawn-resident:resident-device rv)) (finish-output)
              (dolist (n (mapcar #'parse-integer (cdddr args)))
