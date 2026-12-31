@@ -190,19 +190,23 @@ PATH is leaf-to-root for alternating-sign backup."
 (defun search-pawn (model game &key (slots 128) (budget 512) history
                                     (c .8d0) (policy-temperature 1.3d0) (fpu-reduction .6d0)
                                     (evaluator #'pawn-forward) cache time-limit stop-p
-                                    (seconds-per-board .034d0) (batch-overhead .30d0))
+                                    (seconds-per-board .034d0) (batch-overhead .30d0) reuse-root)
   "BUDGET counts visits, including terminal and cache hits. TIME-LIMIT
 is a conservative soft wall-clock budget in seconds; shrink the next batch
 to fit, do not launch a GPU call when its estimated duration exceeds time.
 GPU submission cannot be interrupted, so keep an additional clock reserve.
-With no TIME-LIMIT and no CACHE the original fixed-visit behavior is preserved."
+REUSE-ROOT is an already searched root for exactly the same game and history;
+BUDGET is the total visit target, including existing visits. No pending
+reservations may remain. With no TIME-LIMIT and no CACHE the original
+fixed-visit behavior is preserved."
   (check-type slots (integer 1 128))
   (check-type budget (integer 1 *))
   (assert (and (> c 0) (> policy-temperature 0) (>= fpu-reduction 0)))
   (assert (and (> seconds-per-board 0) (>= batch-overhead 0) (or (null time-limit) (>= time-limit 0))))
-  (let* ((root (make-node)) (history (copy-history history game))
+  (let* ((root (or reuse-root (make-node))) (history (copy-history history game))
          (evaluated 0) (terminal-visits 0) (cache-hits 0) (batches nil)
          (deadline (and time-limit (+ (get-internal-real-time) (* time-limit internal-time-units-per-second)))))
+    (assert (zerop (node-pending root)))
     (labels ((remaining () (if deadline (/ (- deadline (get-internal-real-time)) internal-time-units-per-second 1d0) most-positive-double-float))
              (capacity ()
                (cond ((and stop-p (funcall stop-p)) 0)
@@ -213,6 +217,7 @@ With no TIME-LIMIT and no CACHE the original fixed-visit behavior is preserved."
           (when (zerop limit) (return))
           (loop while (and (< (length requests) limit)
                            (< (+ (node-visits root) (length requests)) budget)
+                           (or (not stop-p) (not (funcall stop-p)))
                            (or (not deadline) (< (length requests) (capacity)))) do
             (let ((r (reserve-leaf root game history (list root) c fpu-reduction)))
               (unless r (return))

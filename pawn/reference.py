@@ -17,6 +17,9 @@ import numpy as np
 
 EXPECTED = {"dim":96,"layers":8,"heads":4,"mlp_mult":2.0,"gab":True,
             "gab_pool":4,"gab_hidden":32,"gab_templates":16,"policy_dim":32,"value_dim":8}
+EXPECTED_5M = {"dim":192,"layers":12,"heads":6,"mlp_mult":2.0,"gab":True,
+               "gab_pool":6,"gab_hidden":48,"gab_templates":24,"policy_dim":48,"value_dim":12,
+               "gab_learned_proj":True,"rel_pos_2d":True,"promo_head":False,"halfmove":False,"wdl":True}
 def read_checkpoint(path):
     data=path.read_bytes()
     n=struct.unpack_from("<Q",data)[0]
@@ -33,7 +36,7 @@ def read_checkpoint(path):
         else: raise ValueError(entry["dtype"])
         assert arr.size==math.prod(shape)
         weights[key]=arr.reshape(shape).copy()
-    assert sum(w.size for w in weights.values())==942057
+    assert sum(w.size for w in weights.values()) in (942057,4959671)
     return weights
 
 def pack(w,out):
@@ -62,28 +65,40 @@ def gelu(x):
 def sigmoid(x): return 1/(1+np.exp(-np.clip(x,-80,80)))
 def softmax(x):
     e=np.exp(x-x.max(-1,keepdims=True)); return e/e.sum(-1,keepdims=True)
-def forward(w,boards,aux):
+def forward(w,boards,aux,config=EXPECTED,return_raw=False):
     B=boards.shape[0]; x=w["piece.weight"][boards]+w["square"]
     x=x+(w["castle.weight"][aux[:,0]]+w["ep.weight"][aux[:,1]])[:,None,:]
+    d=config["dim"]; h=config["heads"]; hd=d//h; gp=config["gab_pool"]
+    gtemplates=config["gab_templates"]; pd=config["policy_dim"]
+    sq=np.arange(64); r=sq//8; f=sq%8
+    rel_index=(r[:,None]-r[None,:]+7)*15+f[:,None]-f[None,:]+7
     def lin(x,p): return x@w[p+".weight"].T+w.get(p+".bias",0)
     def rms(x,p): return norm(x,w[p+".weight"])
     def ln(x,p): return norm(x,w[p+".weight"],w[p+".bias"])
-    for i in range(8):
+    for i in range(config["layers"]):
         p=f"blocks.{i}."; y=rms(x,p+"n1")
-        q,k,v=lin(y,p+"qkv").reshape(B,64,3,4,24).transpose(2,0,3,1,4)
+        q,k,v=lin(y,p+"qkv").reshape(B,64,3,h,hd).transpose(2,0,3,1,4)
         q=rms(q,p+"qn"); k=rms(k,p+"kn")
-        z=y.reshape(B,64,4,24).mean(-1).reshape(B,256)
+        z=(lin(y,p+"gab.sq_proj") if config.get("gab_learned_proj")
+            else y.reshape(B,64,gp,-1).mean(-1)).reshape(B,64*gp)
         z=ln(gelu(lin(z,p+"gab.compress")),p+"gab.norm1")
-        z=ln(gelu(lin(z,p+"gab.mix")).reshape(B,4,16),p+"gab.norm2")
-        bias=lin(z,"templates").reshape(B,4,64,64)
-        a=(softmax((q@k.swapaxes(-1,-2))*np.float32(24**-.5)+bias)@v).transpose(0,2,1,3).reshape(B,64,96)
+        z=ln(gelu(lin(z,p+"gab.mix")).reshape(B,h,gtemplates),p+"gab.norm2")
+        bias=lin(z,"templates").reshape(B,h,64,64)
+        if config.get("rel_pos_2d"):
+            bias=bias+w[p+"rel_pos"][:,rel_index][None]
+        a=(softmax((q@k.swapaxes(-1,-2))*np.float32(hd**-.5)+bias)@v).transpose(0,2,1,3).reshape(B,64,d)
         x=x+lin(a,p+"proj")
         g,u=np.split(lin(rms(x,p+"n2"),p+"up"),2,axis=-1)
         x=x+lin(g*sigmoid(g)*u,p+"down")
     x=rms(x,"norm")
-    pol=(lin(x,"pq")@lin(x,"pk").transpose(0,2,1)*np.float32(32**-.5)).reshape(B,4096)
-    v=lin(gelu(lin(gelu(lin(x,"v1")).reshape(B,-1),"v2")),"v3").reshape(B)
-    return pol,v
+    pol=(lin(x,"pq")@lin(x,"pk").transpose(0,2,1)*np.float32(pd**-.5)).reshape(B,4096)
+    raw=lin(gelu(lin(gelu(lin(x,"v1")).reshape(B,-1),"v2")),"v3")
+    if config.get("wdl"):
+        assert raw.shape==(B,3)
+        v=(np.logaddexp(raw[:,0]+np.float32(np.log(2)),raw[:,1])
+           -np.logaddexp(raw[:,2]+np.float32(np.log(2)),raw[:,1]))
+    else: v=raw.reshape(B)
+    return (pol,v,raw) if return_raw else (pol,v)
 
 def encode_fen(fen):
     placement,stm,castling,ep=fen.split()[:4]; flip=stm=="b"
@@ -113,11 +128,13 @@ FENS=[
 ]
 if __name__=="__main__":
     source=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2])
-    if json.loads(source.with_suffix(".json").read_text())!=EXPECTED: raise ValueError("unsupported Pawn config")
+    config=json.loads(source.with_suffix(".json").read_text())
+    if config not in (EXPECTED,EXPECTED_5M): raise ValueError("unsupported Pawn config")
     w=read_checkpoint(source);pack(w,out)
     encoded=[encode_fen(f) for f in FENS]
     boards=np.stack([b for b,_ in encoded]);aux=np.array([a for _,a in encoded],dtype=np.uint8)
-    pol,v=forward(w,boards,aux)
+    pol,v,raw=forward(w,boards,aux,config,return_raw=True)
+    raw.astype("<f4").tofile(out/"value-raw.f32")
     boards.tofile(out/"boards.u8");aux.tofile(out/"aux.u8")
     pol.astype("<f4").tofile(out/"policy.f32");v.astype("<f4").tofile(out/"value.f32")
     (out/"fens.txt").write_text("\n".join(FENS)+"\n")

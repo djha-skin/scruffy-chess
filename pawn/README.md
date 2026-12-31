@@ -198,3 +198,85 @@ tiny-clock fallback, 2s and 8s budgets, asynchronous stop.
 `classical-match.py` runs an independent python-chess local match and
 records clocks/PGN. Example: use a local GPU UCI wrapper supplying model
 directory, library and shader path, and an installed UCI opponent.
+
+### Pondering and equal-memory experiments
+
+Enable UCI `Ponder` for standard `go ponder` / `ponderhit` behavior.
+The engine predicts a reply from the searched tree and, on a hit,
+continues that exact position's tree with a fresh own-clock budget.
+On a miss only exact neural-cache entries survive. Ponder GPU batches
+are bounded to 32 boards to limit handoff delay. `ponder-smoke.py`
+checks both a hit and a miss through python-chess.
+
+Use `BatchSize` to vary PUCT inference width independently of the
+visit budget; `BoardTimeMs` and `BatchOverheadMs` specify conservative
+admission estimates (calibrate for each model and device).
+The `SCRUFFY_GPU_MIB` and `SCRUFFY_MAX_BATCH` environment variables
+bound the resident arena and model-supported batch capacity. Defaults
+remain 128 MiB / 128 boards. `memory-clock-sweep.py` freezes one
+position per source/phase/color stratum, clears cache between trials,
+records one policy-only choice and fixed-wall-clock choices across
+batch widths, and leaves independently calculated reference scoring
+to a separate step.
+
+`classical-match.py --ponder --opponent-command '<UCI bridge argv>'`
+allows a UCI opponent on a separate host without coupling networking
+to any tensor or search API. No shell expansion is performed.
+
+### Pawn-5M and a fixed GPU-memory comparison
+
+The second supported checkpoint is [Pawn-5M](https://huggingface.co/onesnzeros-lab/pawn-5m),
+from [onesnzeros-lab/pawn](https://github.com/onesnzeros-lab/pawn), source
+commit `7f19d68`. The model and source are MIT-licensed; the derivative's
+LICENSE is identical to our included UPSTREAM-LICENSE. The exact tested
+`pawn5m_best.safetensors` SHA256 is
+`1600be41c90345bd875d4f525813b15159cd507d4a07909aa67b7dccac268c2d`.
+No pretrained weights are committed.
+
+Pawn-5M has 4,959,671 parameters: twelve 192-wide blocks, six 32-wide
+attention heads, a learned per-square 192→6 geometric attention-bias
+projection, 24 shared GAB templates, learned 2D relative-position bias
+and a three-logit win/draw/loss head. The policy is still the 4,096
+from/to square matrix. The offline converter accepts exactly the two
+reviewed configurations, and the native loader validates every tensor
+shape. Search retains the same scalar-logit interface: raw WDL logits
+map to the expected-score logit, so `2*sigmoid(logit)-1` yields
+`P(win)-P(loss)`. Only the final value outputs need this adaptation.
+
+Download the checkpoint and its matching JSON configuration to the same
+directory; convert and test as above. For a reproducible equal-memory
+hardware run:
+```sh
+export LISPLIGHTER_ASD=/path/to/lisplighter/lisplighter.asd
+export SHARED_QPU=1 NORM_ROW=1 FAST_LAYOUT=1 BATCH_QPU=1 FUSED_LAYOUT=1 NARROW_PADDING=1
+export SCRUFFY_GPU_MIB=75 PAWN_MAX_BATCH=56
+python3 pawn/reference.py /path/to/pawn5m_best.safetensors /path/to/pack5m
+sbcl --script pawn/resident-plan.lisp /path/to/pack5m 1 8 16 32 48 56
+sbcl --script pawn/resident-bench.lisp /path/to/pack5m \
+  /path/to/lisplighter/resident-vulkan/libresident_vulkan.so \
+  /path/to/lisplighter/resident-vulkan/shaders 1 8 56
+```
+The planner executes the real allocator but mocks GPU calls with shape
+and range checks; the GPU benchmark explicitly measures peak and
+persistent allocation. The benchmark must be run on real hardware to
+confirm numerical parity. For the 1M baseline set `PAWN_MAX_BATCH=128`
+and use its original pack. Both use the same fixed 75 MiB arena.
+The fast fused QPU layout uses four-board multiples for Pawn-5M
+(six heads per board, kernel batch divisible by eight, maximum 512
+attention-head matrices per dispatch); other sizes use the generic
+resident path.
+
+Measured on Raspberry Pi 4 (Dec 31 2026):
+| Model | Boards | Time | Peak arena bytes | Policy max abs error |
+|---|---:|---:|---:|---:|
+| Pawn 0.94M | 128 | 3.236 s | 78,491,136 | 3.53e-5 |
+| Pawn 4.96M | 1 | 0.304 s | 22,071,616 | 1.81e-5 |
+| Pawn 4.96M | 8 | 1.192 s | 29,074,496 | 5.15e-5 |
+| Pawn 4.96M | 56 | 7.260 s | 76,649,920 | 5.15e-5 |
+
+The raw WDL maximum absolute error for Pawn-5M was 1.43e-6.
+The GPU-free plan checked every batch size 1–128 for Pawn-1M
+and 1–56 for Pawn-5M; all fit inside the shared 75 MiB budget.
+These are inference measurements, not evidence of comparative chess
+strength. Differences in training and architecture prevent attributing
+any strength difference solely to parameter count.
