@@ -137,3 +137,13 @@ Softmax fell from about 0.132s to 0.016–0.040s; LayerNormalization
 from 0.256–0.336s to 0.012–0.040s. Two complete runs measured
 2.180/2.040s and 2.148/2.032s (mean 2.100s) using resident QPU,
 with unchanged numerical reference errors, no throttling.
+
+The last remaining material CPU layout cost was the `(0 2 3 1)`
+transpose: 0.372s across thirty actual operations on two fixtures.
+Recognizing contiguous axis rotations as a single typed matrix
+transpose reduced total Transpose time from about 0.20s per activation
+to 0.020–0.028s. Two final complete runs measured 2.000/1.840s and
+1.960/1.844s (mean 1.911s, 8.13x faster than the original 15.54s quiet
+Pi Vulkan baseline). All reference output errors remain identical.
+Matrix calls now comprise approximately 85% of activation time;
+further significant gains require improving native GPU computation.
