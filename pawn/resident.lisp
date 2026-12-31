@@ -80,8 +80,8 @@
 (defun direct-linear (r a b rows k n np)
   (let* ((arena (resident-arena r))
          (c (alloc r (* rows np))) (mark (arena-mark arena)))
-    (loop for start from 0 below rows by 2048
-          for m = (min 2048 (- rows start)) do
+    (loop for start from 0 below rows by 8192
+          for m = (min 8192 (- rows start)) do
       ;; Vulkan packs the immutable graph input into the reviewed QPU's
       ;; contiguous 16-row tiles. No host read or intermediate upload.
       (let* ((pack (alloc r (* m k))) (out (+ c (* start np))))
@@ -185,7 +185,7 @@
     (assert (= kk k))
     (assert (null (gethash (concatenate 'string name ".bias") (resident-weights r))))
     (let ((c (alloc r (* rows np))))
-      (loop for start from 0 below rows by 2048 for m = (min 2048 (- rows start)) do
+      (loop for start from 0 below rows by 8192 for m = (min 8192 (- rows start)) do
         (arena-qpu-gemm (resident-arena r) (+ packed (* start k)) b (+ c (* start np)) m k np))
       (values c np))))
 (defun strided-packed (r a dims strides width)

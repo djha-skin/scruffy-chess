@@ -163,3 +163,13 @@ The 128-board fully GPU-resident benchmark improved to 5.808/5.816/5.816 s;
 384-visit search 19.296s, same e2e4, batches, independent parity and no
 throttling. More aggressive row partition grids measured 5.952 and 6.220s,
 so the original-first adaptive selection is retained.
+
+The later shared QPU backend handles 8192-row full-batch linear
+projections directly and prefetches the next A/B pair before consuming
+the current pair. With the same narrow-padding fused graph,
+128-board forward is now **4.984s** (25.68 boards/s), and the actual
+384-visit root search took 16.516s, same batches and e2e4. Independent
+FP32 reference errors and thermal checks unchanged. These are still
+fully GPU-resident latencies, not a CPU/GPU hybrid. The previous best
+hybrid and CPU-only paths remain faster; the project is intentionally
+investigating the GPU.
