@@ -38,3 +38,33 @@ branches remain available and unchanged.
 No prior experiment or production bot is replaced by this research.
 Weights, generated inputs and local benchmark caches are excluded
 from commits. The engine remains work in progress.
+
+## Proposed 128M architecture
+
+The decoded 15-layer reference contains 82,577,242 FLOAT initializer
+elements, of which each encoder contributes 5,278,723. Keep the 512
+embedding width, 8 heads and Smolgen geometry, expand to 24 encoder
+layers, and reduce the feed-forward width from 1024 to 960 (64-aligned).
+Estimated 128,511,349 FLOAT elements, including minor fixed constants.
+This configuration is a design target, not a trained checkpoint.
+
+## Numerical reference and profiling
+
+The complete reference ONNX graph runs through LispLighter's own
+Common Lisp 17-operator reference runtime, with optional FP32 CBLAS or
+Vulkan matrix backends. The two deterministic synthetic inputs match
+independent ONNX Runtime policy logits to ~7e-6, WDL to ~2e-6. These inputs
+are numerical conformance tests, not legal-chess strength tests.
+Legal-board history encoding, policy indexing and MCTS are separate
+correctness gates.
+
+```sh
+python leela/generate-reference.py model.onnx runs/reference
+# Ensure ASDF can find LispLighter and its OCICL dependencies.
+sbcl --script leela/forward-bench.lisp model.onnx runs/reference cpu
+sbcl --script leela/forward-bench.lisp model.onnx runs/reference vulkan /path/to/liblisplighter_vulkan.so
+```
+
+Vulkan presently offloads every MatMul; other operations and intermediate
+storage retain CPU reference semantics. Profile full activation, then
+move more operations and buffers on-device as measured.
