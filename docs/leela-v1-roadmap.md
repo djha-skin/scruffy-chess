@@ -68,3 +68,29 @@ sbcl --script leela/forward-bench.lisp model.onnx runs/reference vulkan /path/to
 Vulkan presently offloads every MatMul; other operations and intermediate
 storage retain CPU reference semantics. Profile full activation, then
 move more operations and buffers on-device as measured.
+
+### First real Pi baseline and optimization
+
+With Seirawan stopped after its game, the quiet Pi 4 (500MHz V3D, one
+host core) executed the exact 82.58M reference in 15.61/15.47 seconds.
+Timestamp instrumentation: 804 SGEMM calls across two activations,
+514 workspace hits, setup 1.81s, copies in/out 1.16s, submit/wait 21.05s,
+actual GPU shader time 20.76s. Three projection shapes
+(64×512×512, 64×512×1024, 64×1024×512) account for ~75% of the shader time.
+
+LispLighter's optional native VideoCore VI QPU GEMM uses the reviewed
+MIT upstream register-tiled SGEMM kernel with a persistent DRM buffer.
+Hybrid QPU/Vulkan reference full forward: 8.24/8.08s (repeat of embedded
+package 8.28/8.02s), same numerical output errors, no thermal
+throttling. Each fixture has 402 matrix products; 335 direct QPU,
+67 Vulkan fallback. Mean activation 8.16s, versus 15.54s (47% lower).
+
+Build the optional QPU bridge in LispLighter and run the hybrid profiler:
+
+```sh
+export QPU_LIBRARY=/path/to/lisplighter/qpu-backend/liblisplighter_qpu.so
+sbcl --script leela/forward-bench.lisp model.onnx runs/reference qpu /path/to/liblisplighter_vulkan.so
+```
+
+This is still a synthetic numerical forward test, not a released chess
+engine, and it uses the local 82M reference, not a trained 128M model.

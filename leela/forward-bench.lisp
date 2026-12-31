@@ -1,5 +1,5 @@
 ;;;; Run with SBCL --script; uses actual native Lisp graph inference.
-;;;; Arguments: MODEL.ONNX FIXTURE-DIRECTORY cpu|blas|vulkan [LIBRARY-PATH]
+;;;; Arguments: MODEL.ONNX FIXTURE-DIRECTORY cpu|blas|vulkan|qpu [LIBRARY-PATH]
 (require :asdf)
 (asdf:load-asd (truename (or (uiop:getenv "LISPLIGHTER_ASD")
                             (merge-pathnames "../../lisplighter/lisplighter.asd"
@@ -7,7 +7,8 @@
 (asdf:load-system "lisplighter/graph")
 (let ((mode (third (uiop:command-line-arguments))))
   (cond ((equal mode "blas") (asdf:load-system "lisplighter/blas"))
-        ((equal mode "vulkan") (asdf:load-system "lisplighter/graph-vulkan"))))
+        ((equal mode "vulkan") (asdf:load-system "lisplighter/graph-vulkan"))
+        ((equal mode "qpu") (asdf:load-system "lisplighter/graph-qpu"))))
 (defun benchmark-model (model-path fixture-dir mode library)
   (let* ((dir (uiop:ensure-directory-pathname fixture-dir))
          (start (get-internal-real-time))
@@ -63,7 +64,18 @@
            (unwind-protect
                (progn (format t "GPU ~A~%" (uiop:symbol-call :lisplighter.vulkan :device-name d)) (finish-output) (run))
              (uiop:symbol-call :lisplighter.vulkan :close-device d))))
+        ((equal mode "qpu")
+         (let* ((q (uiop:symbol-call :lisplighter.graph-qpu :open-device
+                                    (uiop:getenv "QPU_LIBRARY") (uiop:getenv "QPU_KERNEL")))
+                (v (uiop:symbol-call :lisplighter.vulkan :open-device library))
+                (fallback (uiop:symbol-call :lisplighter.graph-vulkan :make-sgemm v))
+                (lisplighter.ndarray:*sgemm* (uiop:symbol-call :lisplighter.graph-qpu :make-sgemm q fallback)))
+           (unwind-protect
+               (progn (format t "Direct VideoCore VI + Vulkan for edge shapes~%") (finish-output)
+                      (run) (uiop:symbol-call :lisplighter.graph-qpu :profile q))
+             (uiop:symbol-call :lisplighter.vulkan :close-device v)
+             (uiop:symbol-call :lisplighter.graph-qpu :close-device q))))
         (t (error "Unknown backend: ~A" mode))))))
 (let ((args (uiop:command-line-arguments)))
-  (unless (<= 3 (length args) 4) (error "Usage: sbcl --script leela/forward-bench.lisp MODEL.ONNX FIXTURES cpu|blas|vulkan [LIBRARY]"))
+  (unless (<= 3 (length args) 4) (error "Usage: sbcl --script leela/forward-bench.lisp MODEL.ONNX FIXTURES cpu|blas|vulkan|qpu [LIBRARY]"))
   (apply #'benchmark-model (append args (when (= 3 (length args)) '(nil)))))
