@@ -161,3 +161,18 @@ capped samples.
 None is claimed as the exact algorithm implemented here. Future work may
 explore true recurrent state across branches, better search, topology
 speciation, and extracting a standalone small-model Lisp library.
+
+## Leela-style v1 research (branch leela-v1)
+
+The new Pi-first Scruffy architecture uses the separate
+[LispLighter library](https://github.com/djha-skin/lisplighter).
+See [the v1 roadmap](docs/leela-v1-roadmap.md).
+Clone LispLighter as a sibling directory, or set `LISPLIGHTER_ASD` to
+its ASDF file. Inspect a locally converted Leela ONNX reference:
+
+```sh
+lc0 leela2onnx --input=your-network.pb.gz --output=model.onnx
+./leela-reference.ros model.onnx
+```
+
+The model inspector is a current milestone, not an engine release.

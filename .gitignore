@@ -1,3 +1,8 @@
 runs/
 *.fasl
 /ocicl/
+
+# Local network and tensor graph artifacts
+*.onnx
+*.pb.gz
+*.weights

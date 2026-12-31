@@ -1,0 +1,15 @@
+#!/bin/sh
+#|-*- mode:lisp -*-|#
+#|
+exec ros -Q -- $0 "$@"
+|#
+(require :asdf)
+(let* ((root (uiop:pathname-directory-pathname *load-truename*))
+       (ll (or (uiop:getenv "LISPLIGHTER_ASD") (merge-pathnames "../lisplighter/lisplighter.asd" root))))
+  (asdf:load-asd (truename ll))
+  (asdf:load-asd (merge-pathnames "scruffy-leela-reference.asd" root)))
+(asdf:load-system "scruffy-leela-reference")
+(defun main (&rest argv)
+  (unless argv (format t "Usage: ./leela-reference.ros model.onnx [--inventory]~%") (uiop:quit 2))
+  (scruffy.leela-reference:inspect-model (first argv) :inventory (member "--inventory" argv :test #'string=))
+  (values))

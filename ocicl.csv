@@ -10,3 +10,8 @@ named-readtables-test, ghcr.io/ocicl/named-readtables@sha256:d62bbfdedf23934cbf8
 queen, ghcr.io/ocicl/queen@sha256:32c290012c6c81d6c6b241594ead724ef05ac6d5f63bd831d6bfa6b287885b32, queen.lisp-20260211-35fdf11/queen.asd
 trivial-gray-streams, ghcr.io/ocicl/trivial-gray-streams@sha256:d0cc9fb73876100ee60647524f98b5b22566fa1c3a985d79548b0d2b228f8b51, trivial-gray-streams-20240503-a7ead68/trivial-gray-streams.asd
 trivial-gray-streams-test, ghcr.io/ocicl/trivial-gray-streams@sha256:d0cc9fb73876100ee60647524f98b5b22566fa1c3a985d79548b0d2b228f8b51, trivial-gray-streams-20240503-a7ead68/trivial-gray-streams-test.asd
+array-operations, ghcr.io/ocicl/array-operations@sha256:9cba16bc30a3a723ce047cce85b89c3bec15a3939b63e3334f03a6d131d214a2, array-operations-20240503-935f0e5/array-operations.asd
+let-plus, ghcr.io/ocicl/let-plus@sha256:12fa3629348fa175a3313ed1f10511d44229a8b554bfa88d00a63ae67fb45f3b, let-plus-20240503-455e657/let-plus.asd
+babel, ghcr.io/ocicl/babel@sha256:9d9fcde71acc2b5c39572de4f11756a08c1d8801caa86c581b85dabaa35928b3, babel-20250905-4eaf3f2/babel.asd
+cffi, ghcr.io/ocicl/cffi@sha256:b858314ff5e7730a912d7c77ff7f6417fd24c5a64152c504a977360dabb1df9e, cffi-20261224-8182074/cffi.asd
+trivial-features, ghcr.io/ocicl/trivial-features@sha256:07af8ae71a4ff964deb7166cdf08b8cb41af229a29c9e92a4f4fbaf44956342c, trivial-features-20261223-a0cac25/trivial-features.asd
