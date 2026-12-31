@@ -173,3 +173,9 @@ FP32 reference errors and thermal checks unchanged. These are still
 fully GPU-resident latencies, not a CPU/GPU hybrid. The previous best
 hybrid and CPU-only paths remain faster; the project is intentionally
 investigating the GPU.
+
+Using the improved GPU row reduction/layout shader and selecting a
+contiguous residual add when the direct result has no padding, the
+resident 128-board batch takes 4.388s (29.17 boards/s). The same 384-visit
+search takes 15.212s, e2e4 and the same batch occupancy, independent
+reference parity (3.53e-5 maximum policy logit difference) and no throttle.
