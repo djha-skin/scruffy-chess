@@ -130,3 +130,10 @@ sbcl --script leela/forward-bench.lisp model.onnx runs/reference qpu /path/to/li
 
 Set `QPU_RESIDENT_MIB=0` (default) to retain the previous backend. The
 resident cache is safe only for immutable inference initializers.
+
+Typed FP32 Softmax and an explicit real-valued LayerNormalization
+reciprocal standard deviation eliminate generic boxed arithmetic.
+Softmax fell from about 0.132s to 0.016–0.040s; LayerNormalization
+from 0.256–0.336s to 0.012–0.040s. Two complete runs measured
+2.180/2.040s and 2.148/2.032s (mean 2.100s) using resident QPU,
+with unchanged numerical reference errors, no throttling.
