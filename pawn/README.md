@@ -179,3 +179,22 @@ contiguous residual add when the direct result has no padding, the
 resident 128-board batch takes 4.388s (29.17 boards/s). The same 384-visit
 search takes 15.212s, e2e4 and the same batch occupancy, independent
 reference parity (3.53e-5 maximum policy logit difference) and no throttle.
+
+### Classical-clock UCI demonstration
+`pawn/uci.lisp` loads the exported Pawn model and GPU-resident arena
+once, with a 729-visit default and 128 slots. UCI clocks reuse the
+Seirawan v0.23 two-clock geometric allocation (matched-clock half-life
+20 moves, surplus half-life 15); a conservative estimated batch duration
+shrinks the last frontier and preserves an explicit clock margin.
+Cooperative stop is checked between GPU submissions; an in-flight
+GPU submission cannot be interrupted. The bounded exact 66-byte model
+input cache operates across moves and coalesces duplicate inputs,
+without merging search nodes or repetition/terminal state. Entries are
+invalidated on new game or model change. No CPU tensor inference.
+A 729-visit starting-position benchmark measured 20.312s, move e2e4.
+Independent `uci-smoke.py` verifies legal UCI moves, identical cached
+64-visit search (2.656s cold / 0.029s cached, zero additional activations),
+tiny-clock fallback, 2s and 8s budgets, asynchronous stop.
+`classical-match.py` runs an independent python-chess local match and
+records clocks/PGN. Example: use a local GPU UCI wrapper supplying model
+directory, library and shader path, and an installed UCI opponent.

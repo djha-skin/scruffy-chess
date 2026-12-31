@@ -6,7 +6,8 @@
   (:export #:load-pawn #:pawn-forward #:pawn-forward-pipelined #:pawn-model-weights #:*linear-sgemm*
            #:*attention-sgemm* #:encode-game #:move-index #:search-pawn
            #:search-result-move #:search-result-slots #:search-result-evaluated
-           #:search-result-terminal-visits #:search-result-root #:search-result-batches
+           #:search-result-terminal-visits #:search-result-root #:search-result-batches #:search-result-cache-hits
+           #:make-evaluation-cache #:clear-evaluation-cache #:classical-clock-budget
            #:node-children #:node-move #:node-prior #:node-visits #:node-value-sum))
 (in-package #:scruffy.pawn)
 (defstruct pawn-model weights)

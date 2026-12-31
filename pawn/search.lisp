@@ -5,7 +5,30 @@
 (defstruct node move (prior 1f0) (visits 0) (value-sum 0d0) (pending 0)
   expanded terminal children)
 (defstruct reservation node game moves path terminal)
-(defstruct search-result move root slots evaluated terminal-visits batches)
+(defstruct search-result move root slots evaluated terminal-visits batches (cache-hits 0))
+(defstruct (evaluation-cache (:constructor %make-cache))
+  capacity entries keys (next 0) model)
+(defun make-evaluation-cache (&key (capacity 4096))
+  "Bounded FIFO cache of exact side-oriented neural inputs; never cache a search result."
+  (check-type capacity (integer 1 32768))
+  (%make-cache :capacity capacity :entries (make-hash-table :test #'equalp)
+               :keys (make-array capacity :initial-element nil)))
+(defun clear-evaluation-cache (cache)
+  (clrhash (evaluation-cache-entries cache))
+  (fill (evaluation-cache-keys cache) nil)
+  (setf (evaluation-cache-next cache) 0 (evaluation-cache-model cache) nil))
+(defun cache-insert (cache key output)
+  (let* ((next (evaluation-cache-next cache)) (keys (evaluation-cache-keys cache)) (old (aref keys next)))
+    (when old (remhash old (evaluation-cache-entries cache)))
+    (setf (aref keys next) key
+          (gethash key (evaluation-cache-entries cache)) output
+          (evaluation-cache-next cache) (mod (1+ next) (evaluation-cache-capacity cache)))))
+(defun classical-clock-budget (own opponent increment &key (cap 30d0) (reserve .5d0))
+  "Seconds per move. Seirawan v0.23 two-clock geometric allocation; fixed visit cap still applies."
+  (let* ((shared (min own (or opponent own))) (surplus (max 0d0 (- own shared)))
+         (f20 (- 1d0 (expt 2d0 (/ -1d0 20d0))))
+         (f15 (- 1d0 (expt 2d0 (/ -1d0 15d0)))))
+    (max 0d0 (min cap (- own reserve) (+ increment (* .9d0 (+ (* shared f20) (* surplus f15))))))))
 (defun clone-game (game)
   (queen:make-game :board (copy-seq (queen:game-board game))
                    :side (queen:game-side game) :state (queen:game-state game)
@@ -130,46 +153,111 @@ PATH is leaf-to-root for alternating-sign backup."
         (expand-node (reservation-node r) (reservation-game r) (reservation-moves r)
                      pol (* i 4096) temp)
         (backup (reservation-path r) (eval-value (aref val i)))))))
+(defun evaluate-with-cache (model requests evaluator temp cache)
+  ;; Exact 66-byte model input identity, not a hash-only identity. Repetition
+  ;; and checkmate are adjudicated separately for each path before inference.
+  ;; Preserve reservation order on backup and coalesce duplicate GPU inputs.
+  (unless (eq model (evaluation-cache-model cache))
+    (clear-evaluation-cache cache) (setf (evaluation-cache-model cache) model))
+  (let* ((entries (make-hash-table :test #'equalp)) (missing nil)
+         (keys (loop for r in requests collect
+                 (multiple-value-bind (tokens flags) (encode-game (reservation-game r))
+                   (let ((key (concatenate '(vector (unsigned-byte 8)) tokens flags)))
+                     (unless (gethash key entries)
+                       (let ((hit (gethash key (evaluation-cache-entries cache))))
+                         (setf (gethash key entries) (or hit :pending))
+                         (unless hit (push key missing))))
+                     key))))
+         (n (length missing)))
+    (when (plusp n)
+      (setf missing (nreverse missing))
+      (let ((boards (make-array (* n 64) :element-type '(unsigned-byte 8)))
+            (aux (make-array (* n 2) :element-type '(unsigned-byte 8))))
+        (loop for key in missing for i from 0 do
+          (replace boards key :start1 (* i 64) :end2 64)
+          (replace aux key :start1 (* i 2) :start2 64))
+        (multiple-value-bind (pol val) (funcall evaluator model boards aux)
+          (unless (and (= (length pol) (* n 4096)) (= (length val) n))
+            (error "Invalid batched evaluator output"))
+          (loop for key in missing for i from 0
+                for out = (cons (subseq pol (* i 4096) (* (1+ i) 4096)) (aref val i)) do
+            (setf (gethash key entries) out) (cache-insert cache key out)))))
+    (loop for r in requests for key in keys for out = (gethash key entries) do
+      (mark-pending (reservation-path r) -1)
+      (expand-node (reservation-node r) (reservation-game r) (reservation-moves r) (car out) 0 temp)
+      (backup (reservation-path r) (eval-value (cdr out))))
+    (values n (- (length requests) n))))
 (defun search-pawn (model game &key (slots 128) (budget 512) history
                                     (c .8d0) (policy-temperature 1.3d0) (fpu-reduction .6d0)
-                                    (evaluator #'pawn-forward))
-  "Run single-root batched PUCT with up to SLOTS distinct neural evaluations at
-a time. BUDGET counts completed tree visits (including root and terminal
-visits), not wall-clock time. Terminal states don't use GPU slots. Full batches
-are used once enough leaves exist. Result includes actual batch occupancy."
+                                    (evaluator #'pawn-forward) cache time-limit stop-p
+                                    (seconds-per-board .034d0) (batch-overhead .30d0))
+  "BUDGET counts visits, including terminal and cache hits. TIME-LIMIT
+is a conservative soft wall-clock budget in seconds; shrink the next batch
+to fit, do not launch a GPU call when its estimated duration exceeds time.
+GPU submission cannot be interrupted, so keep an additional clock reserve.
+With no TIME-LIMIT and no CACHE the original fixed-visit behavior is preserved."
   (check-type slots (integer 1 128))
   (check-type budget (integer 1 *))
   (assert (and (> c 0) (> policy-temperature 0) (>= fpu-reduction 0)))
+  (assert (and (> seconds-per-board 0) (>= batch-overhead 0) (or (null time-limit) (>= time-limit 0))))
   (let* ((root (make-node)) (history (copy-history history game))
-         (evaluated 0) (terminal-visits 0) (batches nil))
-    (loop while (< (node-visits root) budget) do
-      (let ((requests nil))
-        (loop while (and (< (length requests) slots)
-                         (< (+ (node-visits root) (length requests)) budget)) do
-          (let ((r (reserve-leaf root game history (list root) c fpu-reduction)))
-            (unless r (return))
-            (if (reservation-terminal r)
-                (progn
-                  (setf (node-terminal (reservation-node r)) (reservation-terminal r))
-                  (backup (reservation-path r) (reservation-terminal r))
-                  (incf terminal-visits))
-                (progn (mark-pending (reservation-path r) 1)
-                       (push r requests)))
-            (when (node-terminal root) (return))))
-        (cond (requests
-               (let ((ordered (nreverse requests)))
-                 (push (length ordered) batches)
-                 (evaluate-reservations model ordered evaluator policy-temperature)
-                 (incf evaluated (length ordered))))
-              ((node-terminal root) (return))
-              ((>= (node-visits root) budget) (return))
-              (t (error "No free search leaves and no pending batch")))))
-    (let ((best (first (stable-sort (copy-list (node-children root))
-                                    (lambda (a b)
-                                      (or (> (node-visits a) (node-visits b))
-                                          (and (= (node-visits a) (node-visits b))
-                                               (or (< (node-mean a) (node-mean b))
-                                                   (and (= (node-mean a) (node-mean b))
-                                                        (> (node-prior a) (node-prior b)))))))))))
-      (make-search-result :move (and best (node-move best)) :root root :slots slots
-                          :evaluated evaluated :terminal-visits terminal-visits :batches (nreverse batches)))))
+         (evaluated 0) (terminal-visits 0) (cache-hits 0) (batches nil)
+         (deadline (and time-limit (+ (get-internal-real-time) (* time-limit internal-time-units-per-second)))))
+    (labels ((remaining () (if deadline (/ (- deadline (get-internal-real-time)) internal-time-units-per-second 1d0) most-positive-double-float))
+             (capacity ()
+               (cond ((and stop-p (funcall stop-p)) 0)
+                     (deadline (max 0 (min slots (floor (/ (- (remaining) batch-overhead) seconds-per-board)))))
+                     (t slots))))
+      (loop while (< (node-visits root) budget) do
+        (let ((requests nil) (limit (capacity)))
+          (when (zerop limit) (return))
+          (loop while (and (< (length requests) limit)
+                           (< (+ (node-visits root) (length requests)) budget)
+                           (or (not deadline) (< (length requests) (capacity)))) do
+            (let ((r (reserve-leaf root game history (list root) c fpu-reduction)))
+              (unless r (return))
+              (if (reservation-terminal r)
+                  (progn
+                    (setf (node-terminal (reservation-node r)) (reservation-terminal r))
+                    (backup (reservation-path r) (reservation-terminal r))
+                    (incf terminal-visits))
+                  (progn (mark-pending (reservation-path r) 1)
+                         (push r requests)))
+              (when (node-terminal root) (return))))
+          ;; Reservation work itself takes time; trim unsubmitted leaves if the
+          ;; clock now supports fewer slots. Undo every trimmed reservation.
+          (when (or deadline stop-p)
+            (loop while (> (length requests) (capacity)) do
+              (mark-pending (reservation-path (pop requests)) -1)))
+          (cond (requests
+                 (let* ((ordered (nreverse requests)) (start (get-internal-real-time)))
+                   (multiple-value-bind (n hits)
+                       (if cache
+                           (evaluate-with-cache model ordered evaluator policy-temperature cache)
+                           (progn (evaluate-reservations model ordered evaluator policy-temperature)
+                                  (values (length ordered) 0)))
+                     (when (plusp n)
+                       (push n batches)
+                       (let ((elapsed (/ (- (get-internal-real-time) start) internal-time-units-per-second 1d0)))
+                         ;; Only increase the conservative rate on unexpected latency.
+                         (setf seconds-per-board (max seconds-per-board (/ (max 0d0 (- elapsed batch-overhead)) n)))))
+                     (incf evaluated n) (incf cache-hits hits))))
+                ((node-terminal root) (return))
+                ((>= (node-visits root) budget) (return))
+                ((and (or deadline stop-p) (zerop (capacity))) (return))
+                (t (error "No free search leaves and no pending batch")))))
+      (let ((best (first (stable-sort (copy-list (node-children root))
+                                      (lambda (a b)
+                                        (or (> (node-visits a) (node-visits b))
+                                            (and (= (node-visits a) (node-visits b))
+                                                 (or (< (node-mean a) (node-mean b))
+                                                     (and (= (node-mean a) (node-mean b))
+                                                          (> (node-prior a) (node-prior b)))))))))))
+        (make-search-result :move (or (and best (node-move best))
+                                     ;; No time for even one inference: return a legal move,
+                                     ;; except for an already adjudicated terminal root.
+                                     (and (or deadline stop-p) (not (node-expanded root)) (not (node-terminal root))
+                                          (let ((moves (queen:game-compute-moves game)))
+                                            (unless (terminal-value game moves history) (first moves)))))
+                            :root root :slots slots :evaluated evaluated :terminal-visits terminal-visits
+                            :cache-hits cache-hits :batches (nreverse batches))))))

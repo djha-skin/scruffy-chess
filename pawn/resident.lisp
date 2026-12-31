@@ -3,7 +3,7 @@
 (defpackage #:scruffy.pawn-resident
   (:use #:cl #:lisplighter.resident-vulkan)
   (:export #:open-pawn-resident #:close-pawn-resident #:resident-forward
-           #:resident-profile #:resident-device))
+           #:resident-profile #:resident-device #:make-resident-evaluator))
 (in-package #:scruffy.pawn-resident)
 (defstruct resident arena weights padded mark max-batch shared-qpu min-macs norm-row fused-attention direct-small fast-layout regtile batch-qpu fused-layout narrow-padding)
 (defun open-pawn-resident (model library shaders &key (mib 128) (max-batch 128) shared-qpu (min-macs 2000000) norm-row fused-attention direct-small fast-layout regtile batch-qpu fused-layout narrow-padding)
@@ -268,3 +268,16 @@ directly where possible, consume padded QPU outputs without unpadding."
              (value (dense r "v3" v batch 64)))
         (arena-end a)
         (values (arena-read a policy (* batch 4096)) (arena-read a value batch))))))
+
+(defun make-resident-evaluator (rv)
+  "Retain the fused even-board GPU graph for an odd frontier, evaluating one tail separately."
+  (lambda (ignored boards aux)
+    (declare (ignore ignored))
+    (let ((n (/ (length boards) 64)))
+      (if (and (> n 8) (oddp n) (resident-fused-layout rv))
+          (let ((bp (* (1- n) 64)) (ap (* (1- n) 2)))
+            (multiple-value-bind (p1 v1) (resident-forward rv (subseq boards 0 bp) (subseq aux 0 ap))
+              (multiple-value-bind (p2 v2) (resident-forward rv (subseq boards bp) (subseq aux ap))
+                (values (concatenate '(simple-array single-float (*)) p1 p2)
+                        (concatenate '(simple-array single-float (*)) v1 v2)))))
+          (resident-forward rv boards aux)))))
