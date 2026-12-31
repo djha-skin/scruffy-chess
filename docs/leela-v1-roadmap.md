@@ -107,3 +107,26 @@ full activation further to **3.05/2.91s** (mean 2.98s, 5.2x faster than
 quiet Vulkan baseline); Add 1.66/1.55s to 0.068/0.064s, matrix time
 2.11/2.10s remains the bottleneck. Identical reference errors, no thermal
 throttling. Reprofile the direct QPU compute/copy path next.
+
+The next hardware-counter profile showed approximately 85% of the
+matrix routine spent waiting for GPU execution. Packing input A into
+contiguous 16-row panels reduced measured texture-cache misses from
+209M to 29M; CPU preparation alone consumed the savings. With a
+bounded 128 MiB explicit immutable-weight cache, the combination
+reliably improved the full graph: three interleaved two-fixture runs
+averaged 2.467s (cold 2.605s, warm 2.329s) versus 2.842s for the
+instrumented original. The integrated production-mode opt-in measured
+2.600/2.316s, matching all reference outputs with unchanged error.
+78 cache hits saved 368.4 MB of uploads across two fixtures; no thermal
+throttling. This remains the 82.58M reference, not the planned 128M net.
+
+Activate the opt-in mode with the new LispLighter QPU library:
+
+```sh
+export QPU_RESIDENT_MIB=128
+unset QPU_KERNEL  # use the matching reviewed embedded kernel
+sbcl --script leela/forward-bench.lisp model.onnx runs/reference qpu /path/to/liblisplighter_vulkan.so
+```
+
+Set `QPU_RESIDENT_MIB=0` (default) to retain the previous backend. The
+resident cache is safe only for immutable inference initializers.

@@ -65,11 +65,13 @@
                (progn (format t "GPU ~A~%" (uiop:symbol-call :lisplighter.vulkan :device-name d)) (finish-output) (run))
              (uiop:symbol-call :lisplighter.vulkan :close-device d))))
         ((equal mode "qpu")
-         (let* ((q (uiop:symbol-call :lisplighter.graph-qpu :open-device
-                                    (uiop:getenv "QPU_LIBRARY") (uiop:getenv "QPU_KERNEL")))
+         (let* ((cache-mib (parse-integer (or (uiop:getenv "QPU_RESIDENT_MIB") "0")))
+                (q (uiop:symbol-call :lisplighter.graph-qpu :open-device
+                                    (uiop:getenv "QPU_LIBRARY") (uiop:getenv "QPU_KERNEL") :cache-mib cache-mib))
                 (v (uiop:symbol-call :lisplighter.vulkan :open-device library))
                 (fallback (uiop:symbol-call :lisplighter.graph-vulkan :make-sgemm v))
-                (lisplighter.ndarray:*sgemm* (uiop:symbol-call :lisplighter.graph-qpu :make-sgemm q fallback)))
+                (lisplighter.ndarray:*sgemm* (uiop:symbol-call :lisplighter.graph-qpu :make-sgemm q fallback
+                                                         :immutable-weights (lisplighter.graph:model-weights model))))
            (unwind-protect
                (progn (format t "Direct VideoCore VI + Vulkan for edge shapes~%") (finish-output)
                       (run) (uiop:symbol-call :lisplighter.graph-qpu :profile q))
