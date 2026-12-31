@@ -63,6 +63,9 @@ The raw-FEN numerical fixtures use LEGAL-EN-PASSANT NIL."
            (let ((s (+ (* 8 (queen:index-row index)) (queen:index-col index))))
              (if (= (queen:game-side game) queen:+white+) s (logxor s 56)))))
     (+ (* 64 (sq (queen:move-from move))) (sq (queen:move-to move)))))
+(defgeneric model-policy-index (model move game)
+  (:documentation "Model-specific policy index for an exact legal move."))
+(defmethod model-policy-index ((model t) move game) (move-index move game))
 (defun current-key (game &optional moves)
   (let ((scruffy-chess::*game* game))
     (scruffy-chess::position-key (or moves (queen:game-compute-moves game)))))
@@ -79,12 +82,12 @@ The raw-FEN numerical fixtures use LEGAL-EN-PASSANT NIL."
          (state (scruffy-chess::native-state moves)))
     (when (second state) (float (* (first state) (second state)) 1d0))))
 (defun eval-value (x) (float (- (* 2f0 (sigmoid-real x)) 1f0) 1d0))
-(defun expand-node (node game moves policy base temp)
+(defun expand-node (node game moves policy base temp &optional model)
   ;; The model shares a policy index for four promotions. Preserve all legal
   ;; options with equal shares of that index's probability mass.
   (let ((counts (make-hash-table)) (pairs nil) (maxlog most-negative-double-float))
     (dolist (m moves)
-      (let* ((idx (move-index m game)) (logit (/ (float (aref policy (+ base idx)) 1d0) temp)))
+      (let* ((idx (model-policy-index model m game)) (logit (/ (float (aref policy (+ base idx)) 1d0) temp)))
         (incf (gethash idx counts 0))
         (setf maxlog (max maxlog logit))
         (push (list m idx logit) pairs)))
@@ -146,12 +149,12 @@ PATH is leaf-to-root for alternating-sign backup."
         (replace boards tokens :start1 (* i 64))
         (replace aux flags :start1 (* i 2))))
     (multiple-value-bind (pol val) (funcall evaluator model boards aux)
-      (unless (and (= (length pol) (* n 4096)) (= (length val) n))
+      (unless (and (= (length pol) (* n (model-policy-size model))) (= (length val) n))
         (error "Invalid batched evaluator output"))
       (loop for r in requests for i from 0 do
         (mark-pending (reservation-path r) -1)
         (expand-node (reservation-node r) (reservation-game r) (reservation-moves r)
-                     pol (* i 4096) temp)
+                     pol (* i (model-policy-size model)) temp model)
         (backup (reservation-path r) (eval-value (aref val i)))))))
 (defun evaluate-with-cache (model requests evaluator temp cache)
   ;; Exact 66-byte model input identity, not a hash-only identity. Repetition
@@ -177,14 +180,14 @@ PATH is leaf-to-root for alternating-sign backup."
           (replace boards key :start1 (* i 64) :end2 64)
           (replace aux key :start1 (* i 2) :start2 64))
         (multiple-value-bind (pol val) (funcall evaluator model boards aux)
-          (unless (and (= (length pol) (* n 4096)) (= (length val) n))
+          (unless (and (= (length pol) (* n (model-policy-size model))) (= (length val) n))
             (error "Invalid batched evaluator output"))
           (loop for key in missing for i from 0
-                for out = (cons (subseq pol (* i 4096) (* (1+ i) 4096)) (aref val i)) do
+                for out = (cons (subseq pol (* i (model-policy-size model)) (* (1+ i) (model-policy-size model))) (aref val i)) do
             (setf (gethash key entries) out) (cache-insert cache key out)))))
     (loop for r in requests for key in keys for out = (gethash key entries) do
       (mark-pending (reservation-path r) -1)
-      (expand-node (reservation-node r) (reservation-game r) (reservation-moves r) (car out) 0 temp)
+      (expand-node (reservation-node r) (reservation-game r) (reservation-moves r) (car out) 0 temp model)
       (backup (reservation-path r) (eval-value (cdr out))))
     (values n (- (length requests) n))))
 (defun search-pawn (model game &key (slots 128) (budget 512) history

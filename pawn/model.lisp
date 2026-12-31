@@ -3,7 +3,7 @@
 ;;;; The offline converter expands the BF16 checkpoint into FP32 weights.
 (defpackage #:scruffy.pawn
   (:use #:cl #:lisplighter.ndarray)
-  (:export #:load-pawn #:pawn-forward #:pawn-forward-raw #:pawn-forward-pipelined #:pawn-model-weights #:*linear-sgemm*
+  (:export #:model-policy-size #:model-policy-index #:load-pawn #:pawn-forward #:pawn-forward-raw #:pawn-forward-pipelined #:pawn-model-weights #:*linear-sgemm*
            #:pawn-model-dim #:pawn-model-layers #:pawn-model-heads #:pawn-model-gab-pool
            #:pawn-model-gab-hidden #:pawn-model-gab-templates #:pawn-model-policy-dim
            #:pawn-model-value-dim #:pawn-model-wdl #:pawn-model-gab-learned-proj
@@ -20,7 +20,7 @@
 (defvar *linear-sgemm* nil "Optional GEMM backend for flattened board/token linear layers.")
 (defvar *attention-sgemm* nil "Optional GEMM backend for per-board small attention products.")
 (defun f32vec (n) (make-array n :element-type 'single-float :initial-element 0f0))
-(defun load-pawn (directory)
+(defun read-packed-weights (directory)
   (let* ((dir (uiop:ensure-directory-pathname directory))
          (manifest (with-open-file (s (merge-pathnames "weights.sexp" dir))
                      (let ((*read-eval* nil)) (read s))))
@@ -35,6 +35,9 @@
         (when (gethash name weights) (error "Duplicate Pawn tensor ~A" name))
         (setf (gethash name weights)
               (read-f32-file (merge-pathnames (concatenate 'string name ".f32") dir) shape))))
+    weights))
+(defun load-pawn (directory)
+  (let ((weights (read-packed-weights directory)))
     ;; Two reviewed checkpoint shapes; no silently accepted incompatible variants.
     (let* ((count (loop for a being the hash-values in weights sum (ndarray-size a)))
            (model (case count
@@ -142,8 +145,8 @@ matrices into bounded chunks, so every batch uses shared weights."
           do (funcall gemm x (* start width) b 0 out (* start n) count width n))
     (when bias (add-bias out (ndarray-data bias) rows n))
     out))
-(defun rms-rows (x gain rows cols)
-  (declare (type (simple-array single-float (*)) x gain) (type fixnum rows cols)
+(defun rms-rows (x gain rows cols &optional (epsilon 1d-5))
+  (declare (type (simple-array single-float (*)) x gain) (type fixnum rows cols) (type double-float epsilon)
            (optimize (speed 3) (safety 1)))
   (let ((out (f32vec (length x))))
     (dotimes (i rows out)
@@ -151,7 +154,7 @@ matrices into bounded chunks, so every batch uses shared weights."
         (declare (type double-float ss))
         (dotimes (j cols)
           (let ((v (float (aref x (the fixnum (+ base j))) 1d0))) (incf ss (* v v))))
-        (let ((inv (/ 1d0 (sqrt (the (double-float 0d0) (+ (/ ss (float cols 1d0)) 1d-5))))))
+        (let ((inv (/ 1d0 (sqrt (the (double-float 0d0) (+ (/ ss (float cols 1d0)) epsilon))))))
           (declare (type double-float inv))
           (dotimes (j cols)
             (setf (aref out (the fixnum (+ base j)))
@@ -328,3 +331,6 @@ Preserve input/output slot ordering, join every worker before returning."
           (when errors (error (first errors)))
           (values p v))
         #-sb-thread (pawn-forward model boards aux))))
+
+(defgeneric model-policy-size (model) (:documentation "Number of policy logits per board."))
+(defmethod model-policy-size ((model t)) 4096)

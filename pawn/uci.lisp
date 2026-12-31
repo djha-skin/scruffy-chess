@@ -5,7 +5,7 @@
                                                (uiop:pathname-directory-pathname *load-truename*)))))
 (asdf:load-asd (truename (merge-pathnames "../scruffy-pawn.asd"
                                           (uiop:pathname-directory-pathname *load-truename*))))
-(asdf:load-system "scruffy-pawn/resident")
+(asdf:load-system "scruffy-pawn/chessformer-resident")
 (defun words (line) (remove "" (uiop:split-string line :separator '(#\Space #\Tab)) :test #'string=))
 (defun integer-param (words name)
   (let ((v (second (member name words :test #'string=))))
@@ -22,12 +22,18 @@
     max-depth))
 
 (let* ((args (uiop:command-line-arguments))
-       (model (scruffy.pawn:load-pawn (first args)))
+       (kind (or (uiop:getenv "SCRUFFY_MODEL") "pawn"))
+       (chessformer (string= kind "chessformer"))
+       (model (cond (chessformer (scruffy.pawn:load-chessformer (first args)))
+                    ((string= kind "pawn") (scruffy.pawn:load-pawn (first args)))
+                    (t (error "Unknown model family ~A" kind))))
        (arena-mib (parse-integer (or (uiop:getenv "SCRUFFY_GPU_MIB") "128")))
        (max-batch (parse-integer (or (uiop:getenv "SCRUFFY_MAX_BATCH") "128")))
-       (rv (scruffy.pawn-resident:open-pawn-resident model (second args) (third args)
-              :mib arena-mib :max-batch max-batch :shared-qpu t :norm-row t :fast-layout t :batch-qpu t :fused-layout t :narrow-padding t))
-       (eval (scruffy.pawn-resident:make-resident-evaluator rv))
+       (rv (funcall (if chessformer #'scruffy.pawn-resident:open-chessformer-resident
+                               #'scruffy.pawn-resident:open-pawn-resident) model (second args) (third args)
+              :mib arena-mib :max-batch max-batch :shared-qpu t :norm-row t :fast-layout t :batch-qpu t :fused-layout (not chessformer) :narrow-padding t))
+       (eval (funcall (if chessformer #'scruffy.pawn-resident:make-chessformer-resident-evaluator
+                                 #'scruffy.pawn-resident:make-resident-evaluator) rv))
        (cache-size 4096) (cache (scruffy.pawn:make-evaluation-cache :capacity cache-size))
        (visits 729) (batch-size max-batch) (board-ms 34) (batch-ms 300) (ponder-enabled nil) (worker nil) (stop-cell nil)
        (output-lock (sb-thread:make-mutex :name "UCI output"))
@@ -128,7 +134,7 @@
             (let ((cmd (first tks)) (args (rest tks)))
               (cond
                 ((string= cmd "uci")
-                 (emit "id name Scruffy Pawn GPU demo")
+                 (emit "id name Scruffy ~A GPU demo" (if chessformer "ChessTransformer" "Pawn"))
                  (emit "id author Daniel Haskin")
                  (emit "option name Ponder type check default false")
                  (emit "option name BatchSize type spin default ~D min 1 max ~D" max-batch max-batch)
