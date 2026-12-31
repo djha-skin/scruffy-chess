@@ -94,3 +94,16 @@ sbcl --script leela/forward-bench.lisp model.onnx runs/reference qpu /path/to/li
 
 This is still a synthetic numerical forward test, not a released chess
 engine, and it uses the local 82M reference, not a trained 128M model.
+
+A zero-padding schedule for skinny (1–16 row) matrices reuses the
+same verified QPU microkernel across eight column partitions. It reduces
+the full graph to 5.72/5.60s, including 2.08/2.12s in matrix calls, and
+keeps 381 of the 402 matrix products in the direct QPU backend.
+Compiler-validated small-row Vulkan shader alternatives were slower
+(10.48/10.35s), so they were rejected.
+
+Specialized typed CPU broadcasting/transposes/layernorm then reduced
+full activation further to **3.05/2.91s** (mean 2.98s, 5.2x faster than
+quiet Vulkan baseline); Add 1.66/1.55s to 0.068/0.064s, matrix time
+2.11/2.10s remains the bottleneck. Identical reference errors, no thermal
+throttling. Reprofile the direct QPU compute/copy path next.
