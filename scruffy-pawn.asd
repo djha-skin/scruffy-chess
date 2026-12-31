@@ -8,3 +8,8 @@
   :description "Optional Pi GPU-accelerated flattened linear batches"
   :depends-on ("scruffy-pawn" "lisplighter/graph-qpu")
   :components ((:file "pawn/qpu")))
+
+(asdf:defsystem "scruffy-pawn/resident"
+  :description "GPU-resident Pawn FP32 forward graph"
+  :depends-on ("scruffy-pawn" "lisplighter/resident-vulkan")
+  :components ((:file "pawn/resident")))

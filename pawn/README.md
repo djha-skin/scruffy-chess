@@ -108,3 +108,51 @@ A GPU-only path should keep intermediate tensors resident, implement
 or fuse those remaining operations on-device, and improve the
 matrix arithmetic throughput; it should not merely dispatch every
 small operation over the host interface.
+
+## Fully GPU-resident experimental evaluator
+
+The separate `scruffy-pawn/resident` ASDF system builds the full inference
+graph using LispLighter's `resident-vulkan` backend. The CPU encodes legal
+board tokens, records GPU commands and runs PUCT; all neural tensor
+arithmetic happens on the GPU. No intermediate host reads or writes. The
+reference Vulkan-only path runs without direct QPU interop; the faster
+Pi-specific path shares the same arena with the verified QPU kernels.
+
+After building LispLighter's resident Vulkan backend, run:
+
+```sh
+export LISPLIGHTER_ASD=/path/to/lisplighter/lisplighter.asd
+export SHARED_QPU=1 NORM_ROW=1 FAST_LAYOUT=1 BATCH_QPU=1 FUSED_LAYOUT=1
+export RESIDENT_SEARCH=384
+sbcl --script pawn/resident-bench.lisp /path/to/pack \
+  /path/to/lisplighter/resident-vulkan/libresident_vulkan.so \
+  /path/to/lisplighter/resident-vulkan/shaders 1 8 32 128
+```
+
+Unset the optimization flags for the conservative Vulkan-only baseline;
+the individual options are separable profiling experiments. With shared
+QPU and the fused layout, an even batch uses packed input directly from
+RMSNorm and SwiGLU, batched QK/AV, and consumes padded QPU results without
+unpacking before residual additions. The benchmark splits an odd partial
+frontier into the even portion plus one tail, preserving exact slot order.
+
+| GPU-resident configuration | 128 boards |
+|---|---:|
+| Initial Vulkan-only | 32.551s |
+| Shared direct-QPU linears | 15.564s |
+| Short-row normalization | 10.112s |
+| Specialized packing/layout | 9.720s |
+| Overwrite-only direct QPU | 9.112s |
+| Batched QPU attention | 7.396s |
+| Fused packed layouts | 6.004s |
+| Integrated repeat | 6.028s |
+
+Integrated full 384-visit resident PUCT: 19.716s, 384 actual neural
+evaluations, batches (1,20,128,128,107), e2e4; legal root unchanged.
+All full checkpoint results match independent FP32 reference (maximum
+policy/value logit errors 3.82e-5 / 3.82e-6), no throttling.
+The hybrid is still faster at 3.20s per 128, so this is advancement in
+GPU architecture, not a claim that GPU now beats the CPU. Further work:
+improve QPU useful arithmetic rate and remove remaining redundant tensor
+operations. Slow first experiments in fused attention and alternate
+Vulkan GEMMs remain disabled in the measured recommended configuration.
