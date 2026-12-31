@@ -79,7 +79,9 @@
                 (uiop:symbol-call :scruffy.pawn :make-qpu-batch model (uiop:getenv "QPU_LIBRARY")
                                   lisplighter.ndarray:*sgemm*
                                   :min-macs (parse-integer (or (uiop:getenv "QPU_MIN_MACS") "2000000")))))
-         (scruffy.pawn:*linear-sgemm* (when qpu (uiop:symbol-call :scruffy.pawn :qpu-batch-gemm qpu))))
+         (scruffy.pawn:*linear-sgemm* (when qpu (uiop:symbol-call :scruffy.pawn :qpu-batch-gemm qpu)))
+         (workers (parse-integer (or (uiop:getenv "PAWN_PIPELINE_WORKERS") "1")))
+         (eval-fn (lambda (m b a) (scruffy.pawn:pawn-forward-pipelined m b a :workers workers))))
     (unwind-protect
       (progn
         (loop for fen in fen-list for i from 0 do
@@ -91,13 +93,13 @@
         (dolist (size '(1 8 32 128))
           (let ((b (repeat-input boards size 64)) (a (repeat-input aux size 2))
                 (rp (repeat-input p size 4096)) (rv (repeat-input v size 1)) (start (get-internal-real-time)))
-            (multiple-value-bind (pol val) (scruffy.pawn:pawn-forward model b a)
+            (multiple-value-bind (pol val) (funcall eval-fn model b a)
               (let ((time (elapsed start)) (pe (maxerr pol rp)) (ve (maxerr val rv)))
                 (assert (< pe .005f0)) (assert (< ve .005f0))
                 (format t "BATCH ~D seconds=~,6F boards/s=~,2F policy-error=~E value-error=~E~%"
                         size time (/ size time) pe ve) (finish-output)))))
         (let* ((g (game-from (first fen-list))) (before (queen:game-fen g)) (start (get-internal-real-time))
-               (r (scruffy.pawn:search-pawn model g :slots 128 :budget budget)))
+               (r (scruffy.pawn:search-pawn model g :slots 128 :budget budget :evaluator eval-fn)))
           (assert (equal before (queen:game-fen g)))
           (check-tree (scruffy.pawn:search-result-root r))
           (format t "PAWN SEARCH budget=~D evaluated=~D terminal=~D batches=~S seconds=~,3F move=~A~%"
